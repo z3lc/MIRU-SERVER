@@ -124,7 +124,7 @@ class ServerIntegrationTests(unittest.TestCase):
 
     def test_sync_and_unpair_preserve_shared_history(self):
         paired = self.pair_device("Sync test")
-        with server.connect() as db:
+        with server.database() as db:
             initial_cursor = db.execute("SELECT COALESCE(MAX(revision),0) FROM changes").fetchone()[0]
         status, result, _ = self.request(
             "POST", "/api/v1/sync",
