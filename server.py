@@ -7,16 +7,19 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import sqlite3
+import threading
 import time
 import urllib.parse
+from collections import defaultdict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import segno
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 HOST = os.environ.get("MIRU_HOST", "0.0.0.0")
 PORT = int(os.environ.get("MIRU_PORT", "8787"))
 DATA = Path(os.environ.get("MIRU_DATA_DIR", "/data"))
@@ -25,6 +28,13 @@ STATIC = Path(__file__).parent / "static"
 PAIR_TTL = 600
 MAX_BODY = 2 * 1024 * 1024
 MAX_CHANGES = 500
+MAX_SYNC_RESPONSE = 4 * 1024 * 1024
+SETUP_TOKEN = os.environ.get("MIRU_SETUP_TOKEN", "")
+PUBLIC_URL = os.environ.get("MIRU_PUBLIC_URL", "").rstrip("/")
+RATE_LIMITS: dict[str, deque] = defaultdict(deque)
+RATE_LIMIT_LOCK = threading.Lock()
+RATE_LIMIT_WINDOW = 900
+MAX_REQUEST_WORKERS = 32
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("miru-server")
 
