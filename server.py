@@ -172,7 +172,7 @@ class Handler(BaseHTTPRequestHandler):
             qr = segno.make(uri, error="m")
             import io
             output = io.BytesIO()
-            qr.save(output, kind="svg", xmldecl=False, scale=5, border=2)
+            qr.save(output, kind="svg", xmldecl=False, scale=6, border=4, dark="#000000", light="#ffffff")
             return self.send_json(200, {"code": code, "expiresAt": row["expires_at"],
                                         "pairUrl": uri, "qrSvg": output.getvalue().decode()})
         if path == "/api/v1/sync":
