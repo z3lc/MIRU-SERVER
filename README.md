@@ -45,7 +45,8 @@ In MIRU, open **Settings → MIRU Server**, enter this server address, then scan
 - `POST /api/v1/admin/pairings` — create a one-time pairing code. Administrator login required.
 - `GET /api/v1/admin/pairings/{code}` — retrieve pairing URL and QR PNG data. Administrator login required.
 - `GET /api/v1/admin/devices` — list devices. Administrator login required.
-- `DELETE /api/v1/admin/devices/{deviceId}` — revoke a device. Administrator login required.
+- `DELETE /api/v1/admin/devices/{deviceId}` — unpair/revoke a device. Administrator login required.
+- `DELETE /api/v1/device` — unpair the currently authenticated device using its device bearer token.
 - `POST /api/v1/pair` — claim a pairing code with `{"code":"12345678","deviceName":"My phone"}`; returns a device token.
 - `GET /api/v1/sync?since={revision}` — fetch up to 1,000 changes after a cursor. Device bearer token required. The response cursor is the last delivered revision; continue requesting while `hasMore` is true.
 - `POST /api/v1/sync` — submit up to 500 changes. Device bearer token required.
@@ -62,7 +63,7 @@ Each accepted change receives a monotonically increasing server revision. A dele
 
 Prefer exposing the service only on your LAN or Tailscale network. Do not forward port 8787 directly to the public internet. For remote access, use Tailscale or put it behind a trusted HTTPS reverse proxy. The service itself currently speaks HTTP; bearer tokens must not cross an untrusted network in plaintext.
 
-The administrator account grants full device-management access. Passwords are stored as salted scrypt hashes, not plaintext. Dashboard sessions use random bearer tokens whose hashes are stored in SQLite and expire after 30 days. Back up the SQLite database and keep the volume private. Revoking a device invalidates its token immediately.
+The administrator account grants full device-management access. Passwords are stored as salted scrypt hashes, not plaintext. Dashboard sessions use random bearer tokens whose hashes are stored in SQLite and expire after 30 days. Back up the SQLite database and keep the volume private. Unpairing a device from MIRU or the dashboard immediately invalidates its token. Unpaired device records are hidden from the active device list, while shared sync state, change history, tombstones and activity history are retained. A newly paired device can still sync the existing shared data.
 
 ## Resource footprint
 
