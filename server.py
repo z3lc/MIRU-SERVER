@@ -50,14 +50,6 @@ def valid_public_url(value: str) -> bool:
             return False
         if parsed.query or parsed.fragment:
             return False
-        if parsed.scheme == "http":
-            import ipaddress
-            try:
-                if not ipaddress.ip_address(parsed.hostname).is_loopback and parsed.hostname != "localhost":
-                    return False
-            except ValueError:
-                if parsed.hostname != "localhost":
-                    return False
         return True
     except ValueError:
         return False
