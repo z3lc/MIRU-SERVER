@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+from contextlib import contextmanager
 import json
 import logging
 import os
@@ -83,10 +84,20 @@ def connect() -> sqlite3.Connection:
     return db
 
 
+@contextmanager
+def database():
+    db = connect()
+    try:
+        with db:
+            yield db
+    finally:
+        db.close()
+
+
 def initialise() -> bool:
     DATA.mkdir(parents=True, exist_ok=True)
     os.chmod(DATA, 0o700)
-    with connect() as db:
+    with database() as db:
         db.executescript("""
         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS admin_users (
