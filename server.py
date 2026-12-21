@@ -189,16 +189,19 @@ class Handler(BaseHTTPRequestHandler):
             with connect() as db:
                 rows = db.execute(
                     "SELECT revision,namespace,item_key,value_json,deleted,updated_at,device_id "
-                    "FROM changes WHERE revision>? ORDER BY revision LIMIT 1000", (cursor,)
+                    "FROM changes WHERE revision>? ORDER BY revision LIMIT 1001", (cursor,)
                 ).fetchall()
                 latest = db.execute("SELECT COALESCE(MAX(revision),0) FROM changes").fetchone()[0]
+            has_more = len(rows) > 1000
+            rows = rows[:1000]
+            next_cursor = rows[-1]["revision"] if has_more and rows else latest
             changes = [{
                 "revision": row["revision"], "namespace": row["namespace"], "key": row["item_key"],
                 "value": json.loads(row["value_json"]) if row["value_json"] is not None else None,
                 "deleted": bool(row["deleted"]), "updatedAt": row["updated_at"],
                 "deviceId": row["device_id"],
             } for row in rows]
-            return self.send_json(200, {"changes": changes, "cursor": latest, "hasMore": len(rows) == 1000})
+            return self.send_json(200, {"changes": changes, "cursor": next_cursor, "hasMore": has_more})
         if path == "/" or path == "/index.html":
             return self.serve_static("index.html")
         if path == "/pair":
