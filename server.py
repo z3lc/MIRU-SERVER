@@ -16,7 +16,7 @@ from pathlib import Path
 
 import segno
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 HOST = os.environ.get("MIRU_HOST", "0.0.0.0")
 PORT = int(os.environ.get("MIRU_PORT", "8787"))
 DATA = Path(os.environ.get("MIRU_DATA_DIR", "/data"))
@@ -42,12 +42,19 @@ def connect() -> sqlite3.Connection:
     return db
 
 
-def initialise() -> tuple[str, bool]:
+def initialise() -> bool:
     DATA.mkdir(parents=True, exist_ok=True)
     os.chmod(DATA, 0o700)
     with connect() as db:
         db.executescript("""
         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS admin_users (
+          id INTEGER PRIMARY KEY CHECK (id = 1), username TEXT NOT NULL UNIQUE,
+          password_salt TEXT NOT NULL, password_hash TEXT NOT NULL, created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS admin_sessions (
+          token_hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS devices (
           id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
           created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0
@@ -74,15 +81,48 @@ def initialise() -> tuple[str, bool]:
         CREATE INDEX IF NOT EXISTS device_events_device ON device_events(device_id, id DESC);
         CREATE INDEX IF NOT EXISTS changes_revision ON changes(revision);
         """)
-        row = db.execute("SELECT value FROM meta WHERE key='admin_token'").fetchone()
-        if row:
-            return row["value"], False
-        token = secrets.token_urlsafe(32)
-        db.execute("INSERT INTO meta(key,value) VALUES('admin_token',?)", (token,))
-        return token, True
+        # Retire the old generated admin token. Existing sync data and paired
+        # device credentials remain untouched; the dashboard account is set up
+        # once after this upgrade.
+        db.execute("DELETE FROM meta WHERE key='admin_token'")
+        return db.execute("SELECT 1 FROM admin_users WHERE id=1").fetchone() is None
 
 
-ADMIN_TOKEN, FIRST_RUN = initialise()
+FIRST_RUN = initialise()
+ADMIN_SESSION_TTL = 30 * 24 * 60 * 60
+
+
+def password_digest(password: str, salt: bytes) -> str:
+    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=2**14, r=8, p=1, dklen=32).hex()
+
+
+def valid_username(value: object) -> str:
+    username = str(value or "").strip()
+    if not 3 <= len(username) <= 32 or not username.isascii():
+        raise ValueError("Username must be 3–32 ASCII characters.")
+    if any(not (char.isalnum() or char in "._-") for char in username):
+        raise ValueError("Username can contain letters, numbers, dots, underscores and hyphens.")
+    return username
+
+
+def valid_password(value: object) -> str:
+    password = str(value or "")
+    if len(password) < 8:
+        raise ValueError("Password must be at least 8 characters.")
+    if len(password) > 1024:
+        raise ValueError("Password is too long.")
+    return password
+
+
+def issue_admin_session(db: sqlite3.Connection) -> str:
+    now = int(time.time())
+    db.execute("DELETE FROM admin_sessions WHERE expires_at<=?", (now,))
+    token = secrets.token_urlsafe(32)
+    db.execute(
+        "INSERT INTO admin_sessions(token_hash,created_at,expires_at) VALUES(?,?,?)",
+        (digest(token), now, now + ADMIN_SESSION_TTL),
+    )
+    return token
 
 
 def clean_name(value: object) -> str:
@@ -167,7 +207,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def admin(self) -> bool:
         supplied = self.headers.get("Authorization", "")
-        return secrets.compare_digest(supplied.removeprefix("Bearer "), ADMIN_TOKEN)
+        if not supplied.startswith("Bearer "):
+            return False
+        token_hash = digest(supplied[7:])
+        with connect() as db:
+            return db.execute(
+                "SELECT 1 FROM admin_sessions WHERE token_hash=? AND expires_at>?",
+                (token_hash, int(time.time())),
+            ).fetchone() is not None
 
     def device(self):
         supplied = self.headers.get("Authorization", "")
@@ -199,9 +246,13 @@ class Handler(BaseHTTPRequestHandler):
                 count = db.execute("SELECT COUNT(*) FROM devices WHERE revoked=0").fetchone()[0]
             return self.send_json(200, {"ok": True, "name": "MIRU-SERVER", "version": VERSION,
                                         "port": PORT, "revision": revision, "devices": count})
+        if path == "/api/v1/auth/status":
+            with connect() as db:
+                configured = db.execute("SELECT 1 FROM admin_users WHERE id=1").fetchone() is not None
+            return self.send_json(200, {"configured": configured})
         if path == "/api/v1/admin/devices":
             if not self.admin():
-                return self.send_json(401, {"error": "Admin token required"})
+                return self.send_json(401, {"error": "Admin login required"})
             with connect() as db:
                 rows = db.execute(
                     "SELECT id,name,created_at,last_seen,revoked FROM devices ORDER BY created_at DESC"
@@ -217,7 +268,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"devices": devices})
         if path.startswith("/api/v1/admin/pairings/"):
             if not self.admin():
-                return self.send_json(401, {"error": "Admin token required"})
+                return self.send_json(401, {"error": "Admin login required"})
             code = path.rsplit("/", 1)[-1].upper()
             with connect() as db:
                 row = db.execute(
@@ -281,9 +332,52 @@ class Handler(BaseHTTPRequestHandler):
             payload = self.body()
         except (ValueError, json.JSONDecodeError) as error:
             return self.send_json(400, {"error": str(error)})
+        if path == "/api/v1/admin/setup":
+            username = str(payload.get("username", "")).strip()
+            try:
+                username = valid_username(username)
+                password = valid_password(payload.get("password"))
+            except ValueError as error:
+                return self.send_json(400, {"error": str(error)})
+            salt = secrets.token_bytes(16)
+            encoded_hash = password_digest(password, salt)
+            with connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("SELECT 1 FROM admin_users WHERE id=1").fetchone():
+                    return self.send_json(409, {"error": "Admin account is already configured. Please log in."})
+                db.execute(
+                    "INSERT INTO admin_users(id,username,password_salt,password_hash,created_at) VALUES(1,?,?,?,?)",
+                    (username, salt.hex(), encoded_hash, int(time.time())),
+                )
+                token = issue_admin_session(db)
+            log.info("Initial dashboard administrator account created")
+            return self.send_json(201, {"username": username, "token": token})
+        if path == "/api/v1/admin/login":
+            try:
+                username = valid_username(payload.get("username"))
+                password = valid_password(payload.get("password"))
+            except ValueError:
+                return self.send_json(401, {"error": "Invalid username or password"})
+            with connect() as db:
+                row = db.execute(
+                    "SELECT username,password_salt,password_hash FROM admin_users WHERE id=1"
+                ).fetchone()
+                if not row or not secrets.compare_digest(
+                    password_digest(password, bytes.fromhex(row["password_salt"])),
+                    row["password_hash"],
+                ) or not secrets.compare_digest(username.casefold(), row["username"].casefold()):
+                    return self.send_json(401, {"error": "Invalid username or password"})
+                token = issue_admin_session(db)
+            return self.send_json(200, {"username": row["username"], "token": token})
+        if path == "/api/v1/admin/logout":
+            supplied = self.headers.get("Authorization", "")
+            if supplied.startswith("Bearer "):
+                with connect() as db:
+                    db.execute("DELETE FROM admin_sessions WHERE token_hash=?", (digest(supplied[7:]),))
+            return self.send_json(200, {"ok": True})
         if path == "/api/v1/admin/pairings":
             if not self.admin():
-                return self.send_json(401, {"error": "Admin token required"})
+                return self.send_json(401, {"error": "Admin login required"})
             code = f"{secrets.randbelow(100000000):08d}"
             now = int(time.time())
             with connect() as db:
@@ -355,7 +449,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:
         path = urllib.parse.urlparse(self.path).path
         if not path.startswith("/api/v1/admin/devices/") or not self.admin():
-            return self.send_json(401, {"error": "Admin token required"})
+            return self.send_json(401, {"error": "Admin login required"})
         device_id = path.rsplit("/", 1)[-1]
         with connect() as db:
             result = db.execute("UPDATE devices SET revoked=1 WHERE id=?", (device_id,))
@@ -386,9 +480,7 @@ if __name__ == "__main__":
     log.info("MIRU-SERVER %s starting on %s:%s", VERSION, HOST, PORT)
     log.info("Database: %s", DB_PATH)
     if FIRST_RUN:
-        log.warning("FIRST RUN ADMIN TOKEN: %s", ADMIN_TOKEN)
-        log.warning("Save this token securely. It will not be printed again.")
+        log.warning("FIRST RUN: open the dashboard to create your administrator username and password.")
     else:
-        log.info("Admin token loaded from persistent database.")
-    log.info("Keep this token private. The dashboard asks for it once per browser.")
+        log.info("Administrator account loaded from persistent database.")
     Server((HOST, PORT), Handler).serve_forever()
