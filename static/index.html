@@ -92,7 +92,7 @@ label{display:block;margin-bottom:6px;color:#bbb;font-size:12px}
 <div id="authScreen">
 <form class="auth-card" id="authForm">
 <div><h1 class="auth-brand">MIRU-SERVER</h1><p class="auth-copy" id="authTitle">Sign in to your server.</p></div>
-<div class="auth-fields"><div><label for="username">Username</label><input id="username" autocomplete="username" maxlength="32" placeholder="Username" required></div><div><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" placeholder="Password" required></div></div>
+<div class="auth-fields"><div id="setupTokenField" hidden><label for="setupToken">Setup token</label><input id="setupToken" type="password" autocomplete="off" placeholder="MIRU_SETUP_TOKEN"></div><div><label for="username">Username</label><input id="username" autocomplete="username" maxlength="32" placeholder="Username" required></div><div><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" placeholder="Password" required></div></div>
 <button id="connect" type="submit">Log in</button>
 <p id="authMsg" role="status" aria-live="polite">Your session is stored in this browser.</p>
 </form>
@@ -141,6 +141,7 @@ async function loadAuthMode(){
  const response=await fetch("/api/v1/auth/status"),data=await response.json();
  if(!response.ok)throw Error(data.error||"Could not check administrator setup");
  setupMode=!data.configured;
+ $("setupTokenField").hidden=!setupMode;
  $("authTitle").textContent=setupMode?"Create an administrator account.":"Sign in to your server.";
  $("connect").textContent=setupMode?"Create account":"Log in";
  $("password").autocomplete=setupMode?"new-password":"current-password";
@@ -154,10 +155,10 @@ async function authenticate(event){
  $("connect").disabled=true;
  try{
   const endpoint=setupMode?"/api/v1/admin/setup":"/api/v1/admin/login";
-  const response=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username,password})});
+  const response=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username,password,...(setupMode?{setupToken:$("setupToken").value}:{})})});
   const data=await response.json();if(!response.ok)throw Error(data.error||"Authentication failed");
   admin=data.token;localStorage.setItem("miru-admin-session",admin);localStorage.setItem("miru-admin-username",data.username||username);
-  $("password").value="";showDashboard();await refresh();
+  $("password").value="";$("setupToken").value="";showDashboard();await refresh();
  }catch(error){setMessage(error.message,"error")}
  finally{$("connect").disabled=false}
 }
