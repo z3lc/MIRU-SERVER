@@ -27,17 +27,17 @@ To change the port, edit the host side of the Compose mapping, for example `"878
 4. Pairing codes expire after ten minutes and can only be used once.
 5. Each paired client receives a unique bearer token. Revoke devices individually from the dashboard.
 
-The QR URL is useful for a future client-side pairing screen; the initial server API supports code-based pairing directly.
+In MIRU, open **Settings → MIRU Server**, enter this server address, then scan the QR code where the platform WebView supports QR detection or type the eight-digit code manually.
 
 ## API v1
 
 - `GET /api/v1/health` — health, version, port, current revision and connected device count.
 - `POST /api/v1/admin/pairings` — create a one-time pairing code. Admin bearer token required.
-- `GET /api/v1/admin/pairings/{code}` — retrieve pairing URL and QR SVG. Admin bearer token required.
+- `GET /api/v1/admin/pairings/{code}` — retrieve pairing URL and QR PNG data. Admin bearer token required.
 - `GET /api/v1/admin/devices` — list devices. Admin bearer token required.
 - `DELETE /api/v1/admin/devices/{deviceId}` — revoke a device. Admin bearer token required.
 - `POST /api/v1/pair` — claim a pairing code with `{"code":"12345678","deviceName":"My phone"}`; returns a device token.
-- `GET /api/v1/sync?since={revision}` — fetch changes after a cursor. Device bearer token required.
+- `GET /api/v1/sync?since={revision}` — fetch up to 1,000 changes after a cursor. Device bearer token required. The response cursor is the last delivered revision; continue requesting while `hasMore` is true.
 - `POST /api/v1/sync` — submit up to 500 changes. Device bearer token required.
 
 A sync change has this shape:
@@ -46,7 +46,7 @@ A sync change has this shape:
 {"namespace":"miru","key":"miru-followed-artists","value":["artist_one"],"deleted":false}
 ```
 
-Each accepted change receives a monotonically increasing server revision. A deletion is represented by `"deleted":true`. Values are JSON and individual values are limited to 1 MiB. The sync API is intentionally generic so the MIRU client can map its existing localStorage keys without coupling the server to a particular client release.
+Each accepted change receives a monotonically increasing server revision. A deletion is represented by `"deleted":true`. Values are JSON and individual values are limited to 1 MiB. The sync API is intentionally generic so the MIRU client can map its local data without coupling the server to a particular client release.
 
 ## Networking and security
 
@@ -60,4 +60,17 @@ No Node.js runtime, frontend framework, Redis, PostgreSQL or separate database c
 
 ## Current scope
 
-This is the first server foundation: dashboard, persistent database, pairing, per-device credentials, device revocation and generic revisioned sync storage. Client-side MIRU integration, conflict policy, state migration and encrypted end-to-end sync are intentionally separate follow-up work. The server does not yet synchronise an existing MIRU installation by itself.
+MIRU's **Settings → MIRU Server** page pairs a device by QR code (where supported) or eight-digit code. MIRU stores the device token in the operating system keychain, probes server health every 30 seconds and syncs automatically while open and when resumed.
+
+The client currently synchronises:
+- Preferences (miru-settings).
+- Favourite membership and favourite post metadata.
+- Saved post metadata.
+- Followed artists.
+- Per-item deletions using server tombstones.
+
+Collections are synchronised as individual records, so adding different favourites on separate offline devices does not overwrite the other device's additions. If two devices edit the same record, the latest accepted server revision wins. Preferences are one document, so concurrent preference edits use last-write-wins for that document.
+
+Downloaded files, download history, offline image bytes and provider credentials are not synchronised. Favourite metadata is synced; each device can recreate its own offline image copy.
+
+The server stores sync values as readable JSON in SQLite. It does not provide end-to-end encryption. Use Tailscale or a trusted HTTPS reverse proxy for transport security, and keep the database volume private.
