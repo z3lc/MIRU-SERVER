@@ -43,6 +43,45 @@ def digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def valid_public_url(value: str) -> bool:
+    try:
+        parsed = urllib.parse.urlsplit(value)
+        if parsed.scheme not in ("https", "http") or not parsed.hostname or parsed.username or parsed.password:
+            return False
+        if parsed.query or parsed.fragment:
+            return False
+        if parsed.scheme == "http":
+            import ipaddress
+            try:
+                if not ipaddress.ip_address(parsed.hostname).is_loopback and parsed.hostname != "localhost":
+                    return False
+            except ValueError:
+                if parsed.hostname != "localhost":
+                    return False
+        return True
+    except ValueError:
+        return False
+
+
+def rate_limited(key: str, limit: int, window: int = RATE_LIMIT_WINDOW) -> bool:
+    now = time.monotonic()
+    with RATE_LIMIT_LOCK:
+        bucket = RATE_LIMITS[key]
+        while bucket and bucket[0] <= now - window:
+            bucket.popleft()
+        if len(bucket) >= limit:
+            return True
+        bucket.append(now)
+        if len(RATE_LIMITS) > 4096:
+            for stale in list(RATE_LIMITS)[:2048]:
+                entries = RATE_LIMITS[stale]
+                while entries and entries[0] <= now - window:
+                    entries.popleft()
+                if not entries:
+                    RATE_LIMITS.pop(stale, None)
+        return False
+
+
 def connect() -> sqlite3.Connection:
     db = sqlite3.connect(DB_PATH, timeout=10)
     db.row_factory = sqlite3.Row
@@ -190,7 +229,12 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "MIRU-SERVER/" + VERSION
 
     def log_message(self, fmt: str, *args) -> None:
-        log.info("%s - %s", self.address_string(), fmt % args)
+        # Do not log request paths: /pair?code=... contains a one-time secret.
+        status = args[1] if len(args) > 1 else "-"
+        log.info("%s %s", self.address_string(), status)
+
+    def rate_limit(self, action: str, limit: int) -> bool:
+        return rate_limited(f"{action}:{self.client_address[0]}", limit)
 
     def send_json(self, status: int, payload: object) -> None:
         body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
@@ -199,6 +243,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
@@ -206,7 +254,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def body(self) -> dict:
-        length = int(self.headers.get("Content-Length", "0"))
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            raise ValueError("Invalid Content-Length")
         if length < 0 or length > MAX_BODY:
             raise ValueError("Request body too large")
         raw = self.rfile.read(length) if length else b"{}"
