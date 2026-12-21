@@ -401,6 +401,13 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, json.JSONDecodeError) as error:
             return self.send_json(400, {"error": str(error)})
         if path == "/api/v1/admin/setup":
+            if self.rate_limit("setup", 5):
+                return self.send_json(429, {"error": "Too many setup attempts. Try again later."})
+            if not SETUP_TOKEN:
+                return self.send_json(503, {"error": "Initial setup is disabled until MIRU_SETUP_TOKEN is configured."})
+            supplied_setup_token = str(payload.get("setupToken", ""))
+            if not secrets.compare_digest(supplied_setup_token, SETUP_TOKEN):
+                return self.send_json(403, {"error": "Invalid setup token."})
             username = str(payload.get("username", "")).strip()
             try:
                 username = valid_username(username)
@@ -421,6 +428,8 @@ class Handler(BaseHTTPRequestHandler):
             log.info("Initial dashboard administrator account created")
             return self.send_json(201, {"username": username, "token": token})
         if path == "/api/v1/admin/login":
+            if self.rate_limit("login", 10):
+                return self.send_json(429, {"error": "Too many login attempts. Try again later."})
             try:
                 username = valid_username(payload.get("username"))
                 password = valid_password(payload.get("password"))
@@ -455,6 +464,8 @@ class Handler(BaseHTTPRequestHandler):
             log.info("New device pairing code created (expires in %ss)", PAIR_TTL)
             return self.send_json(201, {"code": code, "expiresAt": now + PAIR_TTL})
         if path == "/api/v1/pair":
+            if self.rate_limit("pair", 20):
+                return self.send_json(429, {"error": "Too many pairing attempts. Try again later."})
             code = str(payload.get("code", "")).strip().upper()
             name = clean_name(payload.get("deviceName"))
             if len(code) != 8 or not code.isdigit():
@@ -462,16 +473,24 @@ class Handler(BaseHTTPRequestHandler):
             token = secrets.token_urlsafe(40)
             device_id = secrets.token_hex(12)
             now = int(time.time())
+            if not PUBLIC_URL or not valid_public_url(PUBLIC_URL):
+                return self.send_json(503, {"error": "Pairing requires a valid MIRU_PUBLIC_URL (HTTPS recommended)."})
             with connect() as db:
+                db.execute("BEGIN IMMEDIATE")
                 row = db.execute("SELECT expires_at,used FROM pairings WHERE code_hash=?", (digest(code),)).fetchone()
                 if not row or row["used"] or row["expires_at"] < now:
                     return self.send_json(400, {"error": "Pairing code is invalid or expired"})
-                db.execute("UPDATE pairings SET used=1 WHERE code_hash=?", (digest(code),))
+                claimed = db.execute(
+                    "UPDATE pairings SET used=1 WHERE code_hash=? AND used=0 AND expires_at>=?",
+                    (digest(code), now),
+                )
+                if claimed.rowcount != 1:
+                    return self.send_json(400, {"error": "Pairing code is invalid or expired"})
                 db.execute("INSERT INTO devices(id,name,token_hash,created_at,last_seen) VALUES(?,?,?,?,?)",
                            (device_id, name, digest(token), now, now))
             log.info("Device paired: %s (%s)", name, device_id)
             return self.send_json(201, {"deviceId": device_id, "deviceName": name, "token": token,
-                                        "server": f"http://{self.headers.get('Host', f'localhost:{PORT}')}"})
+                                        "server": PUBLIC_URL})
         if path == "/api/v1/sync":
             device = self.device()
             if not device:
