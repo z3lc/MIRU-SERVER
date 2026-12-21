@@ -558,10 +558,19 @@ class Handler(BaseHTTPRequestHandler):
         if not path.is_file():
             return self.send_json(404, {"error": "Not found"})
         body = path.read_bytes()
+        nonce = secrets.token_urlsafe(18)
+        html = body.decode("utf-8")
+        html = re.sub(r"<(script|style)(\\s|>)", lambda match: f'<{match.group(1)} nonce="{nonce}"{match.group(2)}', html, flags=re.IGNORECASE)
+        body = html.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        self.send_header("Content-Security-Policy", f"default-src 'self'; script-src 'nonce-{nonce}'; style-src 'self' 'unsafe-inline' 'nonce-{nonce}'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(body)
 
@@ -569,11 +578,41 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 64
+
+    def __init__(self, *args, **kwargs):
+        self._worker_slots = threading.BoundedSemaphore(MAX_REQUEST_WORKERS)
+        super().__init__(*args, **kwargs)
+
+    def get_request(self):
+        request, address = super().get_request()
+        request.settimeout(15)
+        return request, address
+
+    def process_request(self, request, client_address):
+        if not self._worker_slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._worker_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._worker_slots.release()
 
 
 if __name__ == "__main__":
     log.info("MIRU-SERVER %s starting on %s:%s", VERSION, HOST, PORT)
     log.info("Database: %s", DB_PATH)
+    if PUBLIC_URL and not valid_public_url(PUBLIC_URL):
+        raise SystemExit("MIRU_PUBLIC_URL must be an absolute HTTPS URL (HTTP is allowed only for localhost/loopback).")
+    if FIRST_RUN and not SETUP_TOKEN:
+        log.warning("Initial administrator setup is locked until MIRU_SETUP_TOKEN is configured.")
     if FIRST_RUN:
         log.warning("FIRST RUN: open the dashboard to create your administrator username and password.")
     else:
