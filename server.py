@@ -67,6 +67,11 @@ def initialise() -> tuple[str, bool]:
           item_key TEXT NOT NULL, value_json TEXT, deleted INTEGER NOT NULL,
           updated_at INTEGER NOT NULL, device_id TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS device_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL,
+          created_at INTEGER NOT NULL, message TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS device_events_device ON device_events(device_id, id DESC);
         CREATE INDEX IF NOT EXISTS changes_revision ON changes(revision);
         """)
         row = db.execute("SELECT value FROM meta WHERE key='admin_token'").fetchone()
@@ -83,6 +88,37 @@ ADMIN_TOKEN, FIRST_RUN = initialise()
 def clean_name(value: object) -> str:
     name = str(value or "").strip()
     return name[:64] or "MIRU device"
+
+
+def sync_category(key: str) -> str:
+    if key == "miru-settings":
+        return "settings"
+    if key.startswith("miru-favourites/"):
+        return "favourites"
+    if key.startswith("miru-favourite-posts/"):
+        return "favourite metadata"
+    if key.startswith("miru-saved-posts/"):
+        return "saved posts"
+    if key.startswith("miru-followed-artists/"):
+        return "following"
+    return "other data"
+
+
+def record_sync_events(db: sqlite3.Connection, device_id: str, changes: list[dict], direction: str) -> None:
+    counts: dict[str, int] = {}
+    for change in changes:
+        if change.get("namespace") != "localstorage":
+            continue
+        category = sync_category(str(change.get("key", "")))
+        counts[category] = counts.get(category, 0) + 1
+    now = int(time.time())
+    for category, count in sorted(counts.items()):
+        verb = "Synced" if direction == "upload" else "Received"
+        suffix = "to server" if direction == "upload" else "from server"
+        db.execute(
+            "INSERT INTO device_events(device_id,created_at,message) VALUES(?,?,?)",
+            (device_id, now, f"{verb} {count} {category} {suffix}"),
+        )
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -155,7 +191,15 @@ class Handler(BaseHTTPRequestHandler):
                 rows = db.execute(
                     "SELECT id,name,created_at,last_seen,revoked FROM devices ORDER BY created_at DESC"
                 ).fetchall()
-            return self.send_json(200, {"devices": [dict(row) for row in rows]})
+                devices = []
+                for row in rows:
+                    device_data = dict(row)
+                    device_data["logs"] = [dict(event) for event in db.execute(
+                        "SELECT id,created_at,message FROM device_events WHERE device_id=? "
+                        "ORDER BY id DESC LIMIT 40", (row["id"],)
+                    ).fetchall()]
+                    devices.append(device_data)
+            return self.send_json(200, {"devices": devices})
         if path.startswith("/api/v1/admin/pairings/"):
             if not self.admin():
                 return self.send_json(401, {"error": "Admin token required"})
@@ -193,6 +237,11 @@ class Handler(BaseHTTPRequestHandler):
                 ).fetchall()
             has_more = len(rows) > 1000
             rows = rows[:1000]
+            if rows:
+                with connect() as db:
+                    record_sync_events(db, device["id"], [
+                        {"namespace": row["namespace"], "key": row["item_key"]} for row in rows
+                    ], "download")
             next_cursor = rows[-1]["revision"] if rows else cursor
             changes = [{
                 "revision": row["revision"], "namespace": row["namespace"], "key": row["item_key"],
@@ -254,6 +303,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(changes, list) or len(changes) > MAX_CHANGES:
                 return self.send_json(400, {"error": f"changes must be an array of at most {MAX_CHANGES} items"})
             accepted = 0
+            accepted_changes = []
             now = int(time.time())
             with connect() as db:
                 for change in changes:
@@ -281,6 +331,9 @@ class Handler(BaseHTTPRequestHandler):
                         (namespace, key, value, int(deleted), revision, timestamp, device["id"]),
                     )
                     accepted += 1
+                    accepted_changes.append({"namespace": namespace, "key": key})
+                if accepted_changes:
+                    record_sync_events(db, device["id"], accepted_changes, "upload")
             return self.send_json(200, {"accepted": accepted})
         return self.send_json(404, {"error": "Not found"})
 
