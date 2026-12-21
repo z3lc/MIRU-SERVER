@@ -560,7 +560,7 @@ class Handler(BaseHTTPRequestHandler):
         body = path.read_bytes()
         nonce = secrets.token_urlsafe(18)
         html = body.decode("utf-8")
-        html = re.sub(r"<(script|style)(\\s|>)", lambda match: f'<{match.group(1)} nonce="{nonce}"{match.group(2)}', html, flags=re.IGNORECASE)
+        html = re.sub(r"<(script|style)(\s|>)", lambda match: f'<{match.group(1)} nonce="{nonce}"{match.group(2)}', html, flags=re.IGNORECASE)
         body = html.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
