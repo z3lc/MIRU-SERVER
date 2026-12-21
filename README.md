@@ -2,7 +2,22 @@
 
 A small, self-hosted sync server for [MIRU](https://github.com/z3lc/MIRU). It uses Python and SQLite, with a simple web dashboard. No separate database or frontend build is required.
 
-## Run it
+## Configure and run
+
+Before starting the server, create a long random first-run setup token:
+
+```sh
+openssl rand -hex 32
+```
+
+Create a `.env` file beside `docker-compose.yml`:
+
+```dotenv
+MIRU_SETUP_TOKEN=paste-the-random-token-here
+MIRU_PUBLIC_URL=https://miru.example.com
+```
+
+Set `MIRU_PUBLIC_URL` to the exact HTTPS address clients should use, including any reverse-proxy path if applicable. It is used for pairing links, QR codes and the server address returned to MIRU. Pairing is deliberately disabled until this URL is configured. Plain HTTP is accepted only for localhost/loopback testing.
 
 Build and start with Docker Compose:
 
@@ -10,9 +25,9 @@ Build and start with Docker Compose:
 docker compose up -d --build
 ```
 
-Open `http://your-server:8787`. On first visit, create an administrator username and password. On later visits, sign in to manage your devices.
+Open your configured URL. On first visit, enter the setup token and create an administrator username and password. The setup token prevents someone else reaching the server first from claiming the administrator account. Once the account exists, first-run setup is permanently closed.
 
-The included Compose file maps persistent storage to `/DATA/AppData/MIRU-SERVER`. Change the host path in `docker-compose.yml` if you prefer another location. Keep this data directory backed up.
+Keep the `.env` file private and do not commit it. Keep the persistent data directory backed up. The included Compose file maps storage to `/DATA/AppData/MIRU-SERVER`; change the host path if you prefer another location.
 
 ## Connect MIRU
 
@@ -20,7 +35,7 @@ The included Compose file maps persistent storage to `/DATA/AppData/MIRU-SERVER`
 2. In MIRU, open **Settings → MIRU Server** and enter your server address.
 3. Scan the QR code where supported, or enter the eight-digit pairing code.
 
-Pairing codes expire after ten minutes and can only be used once. Devices can be unpaired from either the dashboard or MIRU.
+Pairing codes expire after ten minutes and can only be used once. Devices can be unpaired from either the dashboard or MIRU. Unpairing revokes that device's credential but does not delete shared sync data or history.
 
 ## What syncs
 
@@ -42,10 +57,25 @@ Separate favourite and saved-post records are combined across devices. If the sa
 
 The server stores sync metadata and change history in SQLite. **Image files never leave the clients:** they stay in each MIRU client's encrypted local vault. The server does not store, proxy or back up image files.
 
-## Footprint and security
+Change history is append-only so devices that have been offline can still catch up. Sync responses are paginated and capped at 4 MiB per response. History is not automatically pruned: safely compacting it requires client cursor acknowledgements so an offline device never silently misses changes. Back up the database and monitor its disk usage.
+
+## Security
+
+- Initial administrator creation requires the private `MIRU_SETUP_TOKEN`; setup is closed after the first account is created.
+- Administrator passwords use salted scrypt hashes. Session tokens and device tokens are stored as hashes.
+- Setup, login and pairing attempts are rate-limited. HTTP request concurrency, request bodies and sync response sizes are bounded.
+- The dashboard uses a nonce-based Content Security Policy and browser security headers. Request logs omit URL paths so one-time pairing codes are not written to access logs.
+- Pairing requires an explicit canonical `MIRU_PUBLIC_URL`. Use HTTPS through a trusted reverse proxy, or keep the service on a trusted private network. Do not expose its HTTP port directly to the public internet.
+- Sync metadata is stored as readable JSON and is **not end-to-end encrypted**. Anyone with database access can read it.
 
 The server is lightweight and typically uses around **40 MB of RAM at the high end**, depending on runtime and activity.
 
-Administrator passwords are stored as salted scrypt hashes. Dashboard sessions can be ended with the logout button; this only signs the browser out and does not unpair devices or alter sync data.
+## Development and tests
 
-Sync metadata is stored as readable JSON and is not end-to-end encrypted. Use HTTPS through a trusted reverse proxy, or keep the service on a trusted LAN or private network such as Tailscale. Do not expose its HTTP port directly to the public internet.
+Run the integration suite with:
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+The tests exercise administrator setup/login, pairing, device authentication, sync, response limits and browser security headers.
