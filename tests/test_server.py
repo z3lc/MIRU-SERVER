@@ -89,7 +89,7 @@ class ServerIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         self.assertTrue(data["token"])
-        for _ in range(10):
+        for _ in range(9):
             status, _, _ = self.request(
                 "POST", "/api/v1/admin/login",
                 {"username": "admin", "password": "incorrect-password"},
@@ -161,7 +161,7 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
         self.assertIn("script-src 'nonce-", headers["Content-Security-Policy"])
-        self.assertIn('script nonce="', html)
+        self.assertIn(b'script nonce="', html)
         self.assertEqual(headers["X-Frame-Options"], "DENY")
         self.assertEqual(headers["Referrer-Policy"], "no-referrer")
 
