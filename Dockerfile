@@ -8,13 +8,13 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY server.py .
 COPY static ./static
+COPY entrypoint.sh .
 
-RUN addgroup -S miru && adduser -S -G miru miru \
-    && mkdir -p /data \
-    && chown -R miru:miru /app /data
+RUN addgroup -S -g 1000 miru && adduser -S -u 1000 -G miru miru \
+    && apk add --no-cache su-exec \
+    && chmod +x /app/entrypoint.sh \
+    && mkdir -p /data
 
-USER miru
 EXPOSE 8787
 VOLUME ["/data"]
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/api/v1/health', timeout=2)"
-CMD ["python", "-u", "server.py"]
+ENTRYPOINT ["/app/entrypoint.sh"]
