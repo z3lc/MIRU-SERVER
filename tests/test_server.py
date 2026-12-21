@@ -145,7 +145,7 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 200)
         status, _, _ = self.request("GET", "/api/v1/sync?since=0", token=paired["token"])
         self.assertEqual(status, 401)
-        with server.connect() as db:
+        with server.database() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM changes WHERE device_id=?", (paired["deviceId"],)).fetchone()[0], 2)
 
     def test_admin_revocation_blocks_device_but_keeps_sync_history(self):
@@ -162,13 +162,13 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 200)
         status, _, _ = self.request("GET", "/api/v1/sync?since=0", token=paired["token"])
         self.assertEqual(status, 401)
-        with server.connect() as db:
+        with server.database() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM changes").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT revoked FROM devices WHERE id=?", (paired["deviceId"],)).fetchone()[0], 1)
 
     def test_sync_response_is_bounded_and_paginated(self):
         paired = self.pair_device("Large sync test")
-        with server.connect() as db:
+        with server.database() as db:
             for index in range(6):
                 db.execute(
                     "INSERT INTO changes(namespace,item_key,value_json,deleted,updated_at,device_id) "
