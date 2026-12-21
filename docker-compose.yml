@@ -9,6 +9,7 @@ services:
       MIRU_HOST: "0.0.0.0"
       MIRU_PORT: "8787"
       MIRU_DATA_DIR: "/data"
-      MIRU_PUBLIC_URL: ""
+      MIRU_SETUP_TOKEN: ${MIRU_SETUP_TOKEN:-}
+      MIRU_PUBLIC_URL: ${MIRU_PUBLIC_URL:-}
     volumes:
       - /DATA/AppData/MIRU-SERVER:/data
