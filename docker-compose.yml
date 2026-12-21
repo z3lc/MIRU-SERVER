@@ -1,0 +1,14 @@
+services:
+  miru-server:
+    build: .
+    container_name: miru-server
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      MIRU_HOST: "0.0.0.0"
+      MIRU_PORT: "8787"
+      MIRU_DATA_DIR: "/data"
+      MIRU_PUBLIC_URL: ""
+    volumes:
+      - /DATA/AppData/MIRU-SERVER:/data
