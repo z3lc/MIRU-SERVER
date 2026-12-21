@@ -41,7 +41,7 @@ def connect() -> sqlite3.Connection:
     return db
 
 
-def initialise() -> str:
+def initialise() -> tuple[str, bool]:
     DATA.mkdir(parents=True, exist_ok=True)
     os.chmod(DATA, 0o700)
     with connect() as db:
@@ -70,13 +70,13 @@ def initialise() -> str:
         """)
         row = db.execute("SELECT value FROM meta WHERE key='admin_token'").fetchone()
         if row:
-            return row["value"]
+            return row["value"], False
         token = secrets.token_urlsafe(32)
         db.execute("INSERT INTO meta(key,value) VALUES('admin_token',?)", (token,))
-        return token
+        return token, True
 
 
-ADMIN_TOKEN = initialise()
+ADMIN_TOKEN, FIRST_RUN = initialise()
 
 
 def clean_name(value: object) -> str:
@@ -188,6 +188,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"changes": changes, "cursor": latest, "hasMore": len(rows) == 1000})
         if path == "/" or path == "/index.html":
             return self.serve_static("index.html")
+        if path == "/pair":
+            return self.serve_static("pair.html")
         if path == "/favicon.ico":
             self.send_response(204)
             self.end_headers()
@@ -300,6 +302,10 @@ class Server(ThreadingHTTPServer):
 if __name__ == "__main__":
     log.info("MIRU-SERVER %s starting on %s:%s", VERSION, HOST, PORT)
     log.info("Database: %s", DB_PATH)
-    log.warning("FIRST RUN ADMIN TOKEN: %s", ADMIN_TOKEN)
+    if FIRST_RUN:
+        log.warning("FIRST RUN ADMIN TOKEN: %s", ADMIN_TOKEN)
+        log.warning("Save this token securely. It will not be printed again.")
+    else:
+        log.info("Admin token loaded from persistent database.")
     log.info("Keep this token private. The dashboard asks for it once per browser.")
     Server((HOST, PORT), Handler).serve_forever()
