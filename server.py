@@ -16,7 +16,7 @@ from pathlib import Path
 
 import segno
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 HOST = os.environ.get("MIRU_HOST", "0.0.0.0")
 PORT = int(os.environ.get("MIRU_PORT", "8787"))
 DATA = Path(os.environ.get("MIRU_DATA_DIR", "/data"))
@@ -255,7 +255,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(401, {"error": "Admin login required"})
             with connect() as db:
                 rows = db.execute(
-                    "SELECT id,name,created_at,last_seen,revoked FROM devices ORDER BY created_at DESC"
+                    "SELECT id,name,created_at,last_seen,revoked FROM devices WHERE revoked=0 ORDER BY created_at DESC"
                 ).fetchall()
                 devices = []
                 for row in rows:
@@ -448,15 +448,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self) -> None:
         path = urllib.parse.urlparse(self.path).path
+        if path == "/api/v1/device":
+            device = self.device()
+            if not device:
+                return self.send_json(401, {"error": "Device authentication required"})
+            with connect() as db:
+                db.execute("UPDATE devices SET revoked=1 WHERE id=? AND revoked=0", (device["id"],))
+            log.info("Device unpaired itself: %s (%s)", device["name"], device["id"])
+            return self.send_json(200, {"ok": True})
         if not path.startswith("/api/v1/admin/devices/") or not self.admin():
             return self.send_json(401, {"error": "Admin login required"})
         device_id = path.rsplit("/", 1)[-1]
         with connect() as db:
-            result = db.execute("UPDATE devices SET revoked=1 WHERE id=?", (device_id,))
+            result = db.execute("UPDATE devices SET revoked=1 WHERE id=? AND revoked=0", (device_id,))
         if result.rowcount:
-            log.info("Device revoked: %s", device_id)
+            log.info("Device revoked by administrator: %s", device_id)
             return self.send_json(200, {"ok": True})
-        return self.send_json(404, {"error": "Device not found"})
+        return self.send_json(404, {"error": "Active device not found"})
 
     def serve_static(self, name: str) -> None:
         path = STATIC / name
