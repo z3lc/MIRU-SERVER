@@ -38,6 +38,10 @@ In MIRU, open **Settings → MIRU Server**, enter this server address, then scan
 ## API v1
 
 - `GET /api/v1/health` — health, version, port, current revision and connected device count.
+- `GET /api/v1/auth/status` — whether the administrator account has been configured.
+- `POST /api/v1/admin/setup` — create the first administrator account; available only before setup.
+- `POST /api/v1/admin/login` — exchange administrator credentials for a 30-day dashboard session.
+- `POST /api/v1/admin/logout` — revoke the current dashboard session.
 - `POST /api/v1/admin/pairings` — create a one-time pairing code. Administrator login required.
 - `GET /api/v1/admin/pairings/{code}` — retrieve pairing URL and QR PNG data. Administrator login required.
 - `GET /api/v1/admin/devices` — list devices. Administrator login required.
