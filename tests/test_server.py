@@ -1,0 +1,176 @@
+import http.client
+import importlib
+import json
+import os
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+
+_TEMP = tempfile.TemporaryDirectory()
+os.environ["MIRU_DATA_DIR"] = _TEMP.name
+os.environ["MIRU_SETUP_TOKEN"] = "test-setup-secret-with-enough-entropy"
+os.environ["MIRU_PUBLIC_URL"] = "https://miru.example.test"
+
+import server
+
+
+class ServerIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.httpd = server.Server(("127.0.0.1", 0), server.Handler)
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+        status, data, _ = cls.request(
+            "POST", "/api/v1/admin/setup",
+            {"username": "admin", "password": "correct-horse-battery"},
+            headers={"Content-Type": "application/json"},
+        )
+        if status != 201:
+            raise RuntimeError(f"Could not create test administrator: {status} {data}")
+        cls.admin_token = data["token"]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.thread.join(timeout=3)
+        _TEMP.cleanup()
+
+    @classmethod
+    def request(cls, method, path, payload=None, token=None, headers=None):
+        connection = http.client.HTTPConnection("127.0.0.1", cls.port, timeout=10)
+        request_headers = dict(headers or {})
+        body = None
+        if payload is not None:
+            body = json.dumps(payload).encode()
+            request_headers["Content-Type"] = "application/json"
+        if token:
+            request_headers["Authorization"] = f"Bearer {token}"
+        connection.request(method, path, body=body, headers=request_headers)
+        response = connection.getresponse()
+        raw = response.read()
+        response_headers = dict(response.getheaders())
+        connection.close()
+        try:
+            data = json.loads(raw) if raw else {}
+        except json.JSONDecodeError:
+            data = raw
+        return response.status, data, response_headers
+
+    @classmethod
+    def pair_device(cls, name="Integration test"):
+        status, pairing, _ = cls.request(
+            "POST", "/api/v1/admin/pairings", {}, cls.admin_token
+        )
+        if status != 201:
+            raise AssertionError(f"Pairing creation failed: {status} {pairing}")
+        code = pairing["code"]
+        status, paired, _ = cls.request(
+            "POST", "/api/v1/pair", {"code": code, "deviceName": name}
+        )
+        if status != 201:
+            raise AssertionError(f"Pairing failed: {status} {paired}")
+        return paired
+
+    def test_setup_requires_the_secret(self):
+        status, _, _ = self.request(
+            "POST", "/api/v1/admin/setup",
+            {"username": "attacker", "password": "correct-horse-battery", "setupToken": "wrong"},
+        )
+        self.assertEqual(status, 403)
+
+    def test_login_and_rate_limit(self):
+        status, data, _ = self.request(
+            "POST", "/api/v1/admin/login",
+            {"username": "admin", "password": "correct-horse-battery"},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["token"])
+        for _ in range(10):
+            status, _, _ = self.request(
+                "POST", "/api/v1/admin/login",
+                {"username": "admin", "password": "incorrect-password"},
+            )
+            self.assertEqual(status, 401)
+        status, _, _ = self.request(
+            "POST", "/api/v1/admin/login",
+            {"username": "admin", "password": "incorrect-password"},
+        )
+        self.assertEqual(status, 429)
+
+    def test_pairing_uses_canonical_https_url_and_code_is_single_use(self):
+        status, pairing, _ = self.request(
+            "POST", "/api/v1/admin/pairings", {}, self.admin_token
+        )
+        self.assertEqual(status, 201)
+        code = pairing["code"]
+        status, details, _ = self.request(
+            "GET", f"/api/v1/admin/pairings/{code}", token=self.admin_token
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(details["pairUrl"].startswith("https://miru.example.test/pair?code="))
+        status, paired, _ = self.request(
+            "POST", "/api/v1/pair", {"code": code, "deviceName": "Pair test"}
+        )
+        self.assertEqual(status, 201)
+        self.assertEqual(paired["server"], "https://miru.example.test")
+        status, _, _ = self.request(
+            "POST", "/api/v1/pair", {"code": code, "deviceName": "Replay"}
+        )
+        self.assertEqual(status, 400)
+
+    def test_sync_and_unpair_preserve_shared_history(self):
+        paired = self.pair_device("Sync test")
+        status, result, _ = self.request(
+            "POST", "/api/v1/sync",
+            {"changes": [{"namespace": "localstorage", "key": "miru-settings", "value": {"theme": "dark"}}]},
+            paired["token"],
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(result["accepted"], 1)
+        status, result, _ = self.request("GET", "/api/v1/sync?since=0", token=paired["token"])
+        self.assertEqual(status, 200)
+        self.assertEqual(result["changes"][0]["value"], {"theme": "dark"})
+        status, _, _ = self.request("DELETE", "/api/v1/device", token=paired["token"])
+        self.assertEqual(status, 200)
+        status, _, _ = self.request("GET", "/api/v1/sync?since=0", token=paired["token"])
+        self.assertEqual(status, 401)
+        with server.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM changes").fetchone()[0], 1)
+
+    def test_sync_response_is_bounded_and_paginated(self):
+        paired = self.pair_device("Large sync test")
+        with server.connect() as db:
+            for index in range(6):
+                db.execute(
+                    "INSERT INTO changes(namespace,item_key,value_json,deleted,updated_at,device_id) "
+                    "VALUES(?,?,?,?,?,?)",
+                    ("test", f"large-{index}", json.dumps("x" * 900_000), 0, 1, paired["deviceId"]),
+                )
+        status, result, _ = self.request("GET", "/api/v1/sync?since=0", token=paired["token"])
+        self.assertEqual(status, 200)
+        self.assertTrue(result["hasMore"])
+        self.assertLessEqual(len(json.dumps(result).encode()), server.MAX_SYNC_RESPONSE + 512)
+        self.assertGreater(result["cursor"], 0)
+
+    def test_dashboard_has_csp_and_security_headers(self):
+        status, html, headers = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+        self.assertIn("script-src 'nonce-", headers["Content-Security-Policy"])
+        self.assertIn('script nonce="', html)
+        self.assertEqual(headers["X-Frame-Options"], "DENY")
+        self.assertEqual(headers["Referrer-Policy"], "no-referrer")
+
+    def test_public_url_rejects_plain_http_on_lan(self):
+        self.assertTrue(server.valid_public_url("https://sync.example.test"))
+        self.assertTrue(server.valid_public_url("http://localhost:8787"))
+        self.assertFalse(server.valid_public_url("http://192.168.1.10:8787"))
+        self.assertFalse(server.valid_public_url("https://sync.example.test/?unsafe=1"))
+
+
+if __name__ == "__main__":
+    unittest.main()
