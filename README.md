@@ -17,7 +17,7 @@ MIRU_SETUP_TOKEN=paste-the-random-token-here
 MIRU_PUBLIC_URL=https://miru.example.com
 ```
 
-Set `MIRU_PUBLIC_URL` to the exact HTTPS address clients should use, including any reverse-proxy path if applicable. It is used for pairing links, QR codes and the server address returned to MIRU. Pairing is deliberately disabled until this URL is configured. Plain HTTP is accepted only for localhost/loopback testing.
+Set `MIRU_PUBLIC_URL` to the exact base address clients should use. It is used for pairing links, QR codes and the server address returned to MIRU. Pairing is deliberately disabled until this URL is configured. Use HTTPS for internet-facing deployments. HTTP is supported only when you deliberately configure a trusted private-network endpoint, such as a LAN or Tailscale address. If your reverse proxy uses a URL prefix, configure it to strip that prefix before forwarding requests to MIRU-SERVER.
 
 Build and start with Docker Compose:
 
@@ -65,7 +65,7 @@ Change history is append-only so devices that have been offline can still catch 
 - Administrator passwords use salted scrypt hashes. Session tokens and device tokens are stored as hashes.
 - Setup, login and pairing attempts are rate-limited. HTTP request concurrency, request bodies and sync response sizes are bounded.
 - The dashboard uses a nonce-based Content Security Policy and browser security headers. Request logs omit URL paths so one-time pairing codes are not written to access logs.
-- Pairing requires an explicit canonical `MIRU_PUBLIC_URL`. Use HTTPS through a trusted reverse proxy, or keep the service on a trusted private network. Do not expose its HTTP port directly to the public internet.
+- Pairing requires an explicit canonical `MIRU_PUBLIC_URL`. Use HTTPS through a trusted reverse proxy for internet-facing deployments, or keep the service on a trusted private network such as Tailscale. Plain HTTP exposes credentials and sync tokens to anyone able to observe that network traffic, so never expose the HTTP port directly to the public internet.
 - Sync metadata is stored as readable JSON and is **not end-to-end encrypted**. Anyone with database access can read it.
 
 The server is lightweight and typically uses around **40 MB of RAM at the high end**, depending on runtime and activity.
