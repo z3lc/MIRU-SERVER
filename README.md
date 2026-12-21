@@ -64,7 +64,7 @@ Change history is append-only so devices that have been offline can still catch 
 - Initial administrator creation requires the private `MIRU_SETUP_TOKEN`; setup is closed after the first account is created.
 - Administrator passwords use salted scrypt hashes. Session tokens and device tokens are stored as hashes.
 - Setup, login and pairing attempts are rate-limited. HTTP request concurrency, request bodies and sync response sizes are bounded.
-- The dashboard uses a nonce-based Content Security Policy and browser security headers. Request logs omit URL paths so one-time pairing codes are not written to access logs.
+- The dashboard uses a nonce-based Content Security Policy and browser security headers. The application omits URL paths from its own access logs so one-time pairing codes are not recorded there. Reverse proxies may log full request URLs by default, so configure your proxy to redact query strings or omit access logging for the pairing route.
 - Pairing requires an explicit canonical `MIRU_PUBLIC_URL`. Use HTTPS through a trusted reverse proxy for internet-facing deployments, or keep the service on a trusted private network such as Tailscale. Plain HTTP exposes credentials and sync tokens to anyone able to observe that network traffic, so never expose the HTTP port directly to the public internet.
 - Sync metadata is stored as readable JSON and is **not end-to-end encrypted**. Anyone with database access can read it.
 
