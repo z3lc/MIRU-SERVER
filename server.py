@@ -109,15 +109,30 @@ def record_sync_events(db: sqlite3.Connection, device_id: str, changes: list[dic
     for change in changes:
         if change.get("namespace") != "localstorage":
             continue
+        if direction == "download" and change.get("device_id") == device_id:
+            continue
         category = sync_category(str(change.get("key", "")))
         counts[category] = counts.get(category, 0) + 1
     now = int(time.time())
     for category, count in sorted(counts.items()):
+        labels = {
+            "favourites": "favourite" if count == 1 else "favourites",
+            "favourite metadata": "favourite metadata record" if count == 1 else "favourite metadata records",
+            "saved posts": "saved post" if count == 1 else "saved posts",
+            "following": "followed artist" if count == 1 else "followed artists",
+            "settings": "settings",
+            "other data": "other record" if count == 1 else "other records",
+        }
         verb = "Synced" if direction == "upload" else "Received"
-        suffix = "to server" if direction == "upload" else "from server"
+        suffix = "to server" if direction == "upload" else "from another device"
         db.execute(
             "INSERT INTO device_events(device_id,created_at,message) VALUES(?,?,?)",
-            (device_id, now, f"{verb} {count} {category} {suffix}"),
+            (device_id, now, f"{verb} {count} {labels[category]} {suffix}"),
+        )
+        db.execute(
+            "DELETE FROM device_events WHERE device_id=? AND id NOT IN "
+            "(SELECT id FROM device_events WHERE device_id=? ORDER BY id DESC LIMIT 200)",
+            (device_id, device_id),
         )
 
 
@@ -240,7 +255,7 @@ class Handler(BaseHTTPRequestHandler):
             if rows:
                 with connect() as db:
                     record_sync_events(db, device["id"], [
-                        {"namespace": row["namespace"], "key": row["item_key"]} for row in rows
+                        {"namespace": row["namespace"], "key": row["item_key"], "device_id": row["device_id"]} for row in rows
                     ], "download")
             next_cursor = rows[-1]["revision"] if rows else cursor
             changes = [{
