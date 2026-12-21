@@ -79,3 +79,7 @@ python -m unittest discover -s tests -v
 ```
 
 The tests exercise administrator setup/login, pairing, device authentication, sync, response limits and browser security headers.
+
+## License
+
+MIRU-SERVER's server implementation is released under the [0BSD license](LICENSE). You may use, modify, redistribute and incorporate it into your own server projects, including commercial or proprietary projects. The MIRU client is a separate project and remains licensed under PolyForm Noncommercial 1.0.0.
