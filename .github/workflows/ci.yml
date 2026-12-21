@@ -18,5 +18,7 @@ jobs:
         run: pip install -r requirements.txt
       - name: Check Python syntax
         run: python -m py_compile server.py
+      - name: Run API integration tests
+        run: python -m unittest discover -s tests -v
       - name: Build Docker image
         run: docker build -t miru-server:ci .
