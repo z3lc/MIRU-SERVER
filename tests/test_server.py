@@ -126,20 +126,43 @@ class ServerIntegrationTests(unittest.TestCase):
         paired = self.pair_device("Sync test")
         status, result, _ = self.request(
             "POST", "/api/v1/sync",
-            {"changes": [{"namespace": "localstorage", "key": "miru-settings", "value": {"theme": "dark"}}]},
+            {"changes": [
+                {"namespace": "localstorage", "key": "miru-settings", "value": {"theme": "dark"}},
+                {"namespace": "localstorage", "key": "miru-favourites/test", "deleted": True},
+            ]},
             paired["token"],
         )
         self.assertEqual(status, 200)
-        self.assertEqual(result["accepted"], 1)
+        self.assertEqual(result["accepted"], 2)
         status, result, _ = self.request("GET", "/api/v1/sync?since=0", token=paired["token"])
         self.assertEqual(status, 200)
         self.assertEqual(result["changes"][0]["value"], {"theme": "dark"})
+        self.assertTrue(result["changes"][1]["deleted"])
+        self.assertEqual(result["cursor"], result["changes"][-1]["revision"])
         status, _, _ = self.request("DELETE", "/api/v1/device", token=paired["token"])
         self.assertEqual(status, 200)
         status, _, _ = self.request("GET", "/api/v1/sync?since=0", token=paired["token"])
         self.assertEqual(status, 401)
         with server.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM changes").fetchone()[0], 2)
+
+    def test_admin_revocation_blocks_device_but_keeps_sync_history(self):
+        paired = self.pair_device("Admin revoke test")
+        status, result, _ = self.request(
+            "POST", "/api/v1/sync",
+            {"changes": [{"namespace": "localstorage", "key": "miru-settings", "value": {"accent": "blue"}}]},
+            paired["token"],
+        )
+        self.assertEqual(status, 200)
+        status, _, _ = self.request(
+            "DELETE", f"/api/v1/admin/devices/{paired['deviceId']}", token=self.admin_token
+        )
+        self.assertEqual(status, 200)
+        status, _, _ = self.request("GET", "/api/v1/sync?since=0", token=paired["token"])
+        self.assertEqual(status, 401)
+        with server.connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM changes").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT revoked FROM devices WHERE id=?", (paired["deviceId"],)).fetchone()[0], 1)
 
     def test_sync_response_is_bounded_and_paginated(self):
         paired = self.pair_device("Large sync test")
@@ -155,6 +178,13 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertTrue(result["hasMore"])
         self.assertLessEqual(len(json.dumps(result).encode()), server.MAX_SYNC_RESPONSE + 512)
         self.assertGreater(result["cursor"], 0)
+        first_cursor = result["cursor"]
+        status, next_page, _ = self.request(
+            "GET", f"/api/v1/sync?since={first_cursor}", token=paired["token"]
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(next_page["hasMore"])
+        self.assertGreater(next_page["cursor"], first_cursor)
 
     def test_dashboard_has_csp_and_security_headers(self):
         status, html, headers = self.request("GET", "/")
@@ -165,11 +195,19 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertEqual(headers["X-Frame-Options"], "DENY")
         self.assertEqual(headers["Referrer-Policy"], "no-referrer")
 
-    def test_public_url_rejects_plain_http_on_lan(self):
+    def test_public_url_rejects_malformed_urls(self):
         self.assertTrue(server.valid_public_url("https://sync.example.test"))
         self.assertTrue(server.valid_public_url("http://localhost:8787"))
         self.assertTrue(server.valid_public_url("http://192.168.1.10:8787"))
+        self.assertFalse(server.valid_public_url("not-a-url"))
         self.assertFalse(server.valid_public_url("https://sync.example.test/?unsafe=1"))
+
+    def test_pair_rate_limit(self):
+        for _ in range(15):
+            status, _, _ = self.request("POST", "/api/v1/pair", {"code": "00000000"})
+            self.assertEqual(status, 400)
+        status, _, _ = self.request("POST", "/api/v1/pair", {"code": "00000000"})
+        self.assertEqual(status, 429)
 
 
 if __name__ == "__main__":
