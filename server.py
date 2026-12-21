@@ -191,10 +191,9 @@ class Handler(BaseHTTPRequestHandler):
                     "SELECT revision,namespace,item_key,value_json,deleted,updated_at,device_id "
                     "FROM changes WHERE revision>? ORDER BY revision LIMIT 1001", (cursor,)
                 ).fetchall()
-                latest = db.execute("SELECT COALESCE(MAX(revision),0) FROM changes").fetchone()[0]
             has_more = len(rows) > 1000
             rows = rows[:1000]
-            next_cursor = rows[-1]["revision"] if has_more and rows else latest
+            next_cursor = rows[-1]["revision"] if rows else cursor
             changes = [{
                 "revision": row["revision"], "namespace": row["namespace"], "key": row["item_key"],
                 "value": json.loads(row["value_json"]) if row["value_json"] is not None else None,
