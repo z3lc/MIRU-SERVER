@@ -31,7 +31,7 @@ To change the port, edit the host side of the Compose mapping, for example `"878
 2. Select **Add device**.
 3. Enter the displayed eight-digit code in the MIRU client. The dashboard also displays a QR code containing a pairing URL.
 4. Pairing codes expire after ten minutes and can only be used once.
-5. Each paired client receives a unique bearer token. Revoke devices individually from the dashboard.
+5. Each paired client receives a unique bearer token. Unpair devices individually from the dashboard or from MIRU's Settings → MIRU Server page.
 
 In MIRU, open **Settings → MIRU Server**, enter this server address, then scan the QR code where the platform WebView supports QR detection or type the eight-digit code manually.
 
@@ -47,6 +47,8 @@ In MIRU, open **Settings → MIRU Server**, enter this server address, then scan
 - `GET /api/v1/admin/devices` — list devices. Administrator login required.
 - `DELETE /api/v1/admin/devices/{deviceId}` — unpair/revoke a device. Administrator login required.
 - `DELETE /api/v1/device` — unpair the currently authenticated device using its device bearer token.
+
+Client-initiated unpairing contacts the server before removing the local credential. If the server cannot be reached, MIRU reports the failure and keeps the credential so the server-side pairing is not silently left active.
 - `POST /api/v1/pair` — claim a pairing code with `{"code":"12345678","deviceName":"My phone"}`; returns a device token.
 - `GET /api/v1/sync?since={revision}` — fetch up to 1,000 changes after a cursor. Device bearer token required. The response cursor is the last delivered revision; continue requesting while `hasMore` is true.
 - `POST /api/v1/sync` — submit up to 500 changes. Device bearer token required.
