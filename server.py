@@ -2,6 +2,7 @@
 """MIRU-SERVER: small self-hosted sync service. Python stdlib + SQLite."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
@@ -172,9 +173,10 @@ class Handler(BaseHTTPRequestHandler):
             qr = segno.make(uri, error="m")
             import io
             output = io.BytesIO()
-            qr.save(output, kind="svg", xmldecl=False, scale=6, border=4, dark="#000000", light="#ffffff")
+            qr.save(output, kind="png", scale=8, border=4, dark="#000000", light="#ffffff")
+            png_data = base64.b64encode(output.getvalue()).decode("ascii")
             return self.send_json(200, {"code": code, "expiresAt": row["expires_at"],
-                                        "pairUrl": uri, "qrSvg": output.getvalue().decode()})
+                                        "pairUrl": uri, "qrPng": png_data})
         if path == "/api/v1/sync":
             device = self.device()
             if not device:
