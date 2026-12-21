@@ -124,6 +124,8 @@ class ServerIntegrationTests(unittest.TestCase):
 
     def test_sync_and_unpair_preserve_shared_history(self):
         paired = self.pair_device("Sync test")
+        with server.connect() as db:
+            initial_cursor = db.execute("SELECT COALESCE(MAX(revision),0) FROM changes").fetchone()[0]
         status, result, _ = self.request(
             "POST", "/api/v1/sync",
             {"changes": [
@@ -134,7 +136,7 @@ class ServerIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         self.assertEqual(result["accepted"], 2)
-        status, result, _ = self.request("GET", "/api/v1/sync?since=0", token=paired["token"])
+        status, result, _ = self.request("GET", f"/api/v1/sync?since={initial_cursor}", token=paired["token"])
         self.assertEqual(status, 200)
         self.assertEqual(result["changes"][0]["value"], {"theme": "dark"})
         self.assertTrue(result["changes"][1]["deleted"])
