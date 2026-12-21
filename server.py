@@ -274,7 +274,7 @@ class Handler(BaseHTTPRequestHandler):
         if not supplied.startswith("Bearer "):
             return False
         token_hash = digest(supplied[7:])
-        with connect() as db:
+        with database() as db:
             return db.execute(
                 "SELECT 1 FROM admin_sessions WHERE token_hash=? AND expires_at>?",
                 (token_hash, int(time.time())),
@@ -285,7 +285,7 @@ class Handler(BaseHTTPRequestHandler):
         if not supplied.startswith("Bearer "):
             return None
         token_hash = digest(supplied[7:])
-        with connect() as db:
+        with database() as db:
             row = db.execute(
                 "SELECT id,name FROM devices WHERE token_hash=? AND revoked=0",
                 (token_hash,),
@@ -305,19 +305,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = urllib.parse.urlparse(self.path).path
         if path == "/api/v1/health":
-            with connect() as db:
+            with database() as db:
                 revision = db.execute("SELECT COALESCE(MAX(revision),0) FROM changes").fetchone()[0]
                 count = db.execute("SELECT COUNT(*) FROM devices WHERE revoked=0").fetchone()[0]
             return self.send_json(200, {"ok": True, "name": "MIRU-SERVER", "version": VERSION,
                                         "port": PORT, "revision": revision, "devices": count})
         if path == "/api/v1/auth/status":
-            with connect() as db:
+            with database() as db:
                 configured = db.execute("SELECT 1 FROM admin_users WHERE id=1").fetchone() is not None
             return self.send_json(200, {"configured": configured})
         if path == "/api/v1/admin/devices":
             if not self.admin():
                 return self.send_json(401, {"error": "Admin login required"})
-            with connect() as db:
+            with database() as db:
                 rows = db.execute(
                     "SELECT id,name,created_at,last_seen,revoked FROM devices WHERE revoked=0 ORDER BY created_at DESC"
                 ).fetchall()
@@ -334,7 +334,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self.admin():
                 return self.send_json(401, {"error": "Admin login required"})
             code = path.rsplit("/", 1)[-1].upper()
-            with connect() as db:
+            with database() as db:
                 row = db.execute(
                     "SELECT expires_at,used FROM pairings WHERE code_hash=?", (digest(code),)
                 ).fetchone()
@@ -359,7 +359,7 @@ class Handler(BaseHTTPRequestHandler):
                 cursor = max(0, int(query.get("since", ["0"])[0]))
             except ValueError:
                 return self.send_json(400, {"error": "Invalid sync cursor"})
-            with connect() as db:
+            with database() as db:
                 rows = db.execute(
                     "SELECT revision,namespace,item_key,value_json,deleted,updated_at,device_id "
                     "FROM changes WHERE revision>? ORDER BY revision LIMIT 1001", (cursor,)
@@ -381,7 +381,7 @@ class Handler(BaseHTTPRequestHandler):
             has_more = len(rows) > len(changes)
             next_cursor = changes[-1]["revision"] if changes else cursor
             if changes:
-                with connect() as db:
+                with database() as db:
                     record_sync_events(db, device["id"], [
                         {"namespace": change["namespace"], "key": change["key"], "device_id": change["deviceId"]}
                         for change in changes
@@ -419,7 +419,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(400, {"error": str(error)})
             salt = secrets.token_bytes(16)
             encoded_hash = password_digest(password, salt)
-            with connect() as db:
+            with database() as db:
                 db.execute("BEGIN IMMEDIATE")
                 if db.execute("SELECT 1 FROM admin_users WHERE id=1").fetchone():
                     return self.send_json(409, {"error": "Admin account is already configured. Please log in."})
@@ -438,7 +438,7 @@ class Handler(BaseHTTPRequestHandler):
                 password = valid_password(payload.get("password"))
             except ValueError:
                 return self.send_json(401, {"error": "Invalid username or password"})
-            with connect() as db:
+            with database() as db:
                 row = db.execute(
                     "SELECT username,password_salt,password_hash FROM admin_users WHERE id=1"
                 ).fetchone()
@@ -452,7 +452,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/v1/admin/logout":
             supplied = self.headers.get("Authorization", "")
             if supplied.startswith("Bearer "):
-                with connect() as db:
+                with database() as db:
                     db.execute("DELETE FROM admin_sessions WHERE token_hash=?", (digest(supplied[7:]),))
             return self.send_json(200, {"ok": True})
         if path == "/api/v1/admin/pairings":
@@ -460,7 +460,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(401, {"error": "Admin login required"})
             code = f"{secrets.randbelow(100000000):08d}"
             now = int(time.time())
-            with connect() as db:
+            with database() as db:
                 db.execute("DELETE FROM pairings WHERE expires_at<? OR used=1", (now,))
                 db.execute("INSERT INTO pairings(code_hash,created_at,expires_at) VALUES(?,?,?)",
                            (digest(code), now, now + PAIR_TTL))
@@ -478,7 +478,7 @@ class Handler(BaseHTTPRequestHandler):
             now = int(time.time())
             if not PUBLIC_URL or not valid_public_url(PUBLIC_URL):
                 return self.send_json(503, {"error": "Pairing requires a valid MIRU_PUBLIC_URL (HTTPS recommended)."})
-            with connect() as db:
+            with database() as db:
                 db.execute("BEGIN IMMEDIATE")
                 row = db.execute("SELECT expires_at,used FROM pairings WHERE code_hash=?", (digest(code),)).fetchone()
                 if not row or row["used"] or row["expires_at"] < now:
@@ -504,7 +504,7 @@ class Handler(BaseHTTPRequestHandler):
             accepted = 0
             accepted_changes = []
             now = int(time.time())
-            with connect() as db:
+            with database() as db:
                 for change in changes:
                     if not isinstance(change, dict):
                         continue
@@ -542,14 +542,14 @@ class Handler(BaseHTTPRequestHandler):
             device = self.device()
             if not device:
                 return self.send_json(401, {"error": "Device authentication required"})
-            with connect() as db:
+            with database() as db:
                 db.execute("UPDATE devices SET revoked=1 WHERE id=? AND revoked=0", (device["id"],))
             log.info("Device unpaired itself: %s (%s)", device["name"], device["id"])
             return self.send_json(200, {"ok": True})
         if not path.startswith("/api/v1/admin/devices/") or not self.admin():
             return self.send_json(401, {"error": "Admin login required"})
         device_id = path.rsplit("/", 1)[-1]
-        with connect() as db:
+        with database() as db:
             result = db.execute("UPDATE devices SET revoked=1 WHERE id=? AND revoked=0", (device_id,))
         if result.rowcount:
             log.info("Device revoked by administrator: %s", device_id)
