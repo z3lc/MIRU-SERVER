@@ -144,7 +144,7 @@ class ServerIntegrationTests(unittest.TestCase):
         status, _, _ = self.request("GET", "/api/v1/sync?since=0", token=paired["token"])
         self.assertEqual(status, 401)
         with server.connect() as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM changes").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM changes WHERE device_id=?", (paired["deviceId"],)).fetchone()[0], 2)
 
     def test_admin_revocation_blocks_device_but_keeps_sync_history(self):
         paired = self.pair_device("Admin revoke test")
@@ -202,7 +202,7 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertFalse(server.valid_public_url("not-a-url"))
         self.assertFalse(server.valid_public_url("https://sync.example.test/?unsafe=1"))
 
-    def test_pair_rate_limit(self):
+    def test_z_pair_rate_limit(self):
         for _ in range(15):
             status, _, _ = self.request("POST", "/api/v1/pair", {"code": "00000000"})
             self.assertEqual(status, 400)
