@@ -15,13 +15,19 @@ docker compose up -d --build
 docker compose logs -f miru-server
 ```
 
-Open `http://PI_ADDRESS:8787`. On first startup, the console prints **FIRST RUN ADMIN TOKEN**. Copy it into the dashboard's Administrator access field. The token is also stored in the SQLite database and survives restarts. Keep it private.
+Open `http://PI_ADDRESS:8787`. On first startup, the dashboard prompts you to create your own administrator username and password. This account is stored in the persistent SQLite database. The old generated admin token is retired automatically during upgrade; your paired devices and sync data are preserved.
 
 To change the port, edit the host side of the Compose mapping, for example `"8788:8787"`. The service listens on 8787 inside the container.
 
+## Administrator account
+
+1. On first startup, open the dashboard and create your administrator username and password.
+2. On later visits, sign in with those credentials. The dashboard keeps a 30-day session in that browser.
+3. The old generated admin token is deleted during upgrade; your paired devices and sync data are preserved.
+
 ## Pairing
 
-1. Open the dashboard and enter the admin token.
+1. Sign in to the dashboard.
 2. Select **Add device**.
 3. Enter the displayed eight-digit code in the MIRU client. The dashboard also displays a QR code containing a pairing URL.
 4. Pairing codes expire after ten minutes and can only be used once.
@@ -32,10 +38,10 @@ In MIRU, open **Settings → MIRU Server**, enter this server address, then scan
 ## API v1
 
 - `GET /api/v1/health` — health, version, port, current revision and connected device count.
-- `POST /api/v1/admin/pairings` — create a one-time pairing code. Admin bearer token required.
-- `GET /api/v1/admin/pairings/{code}` — retrieve pairing URL and QR PNG data. Admin bearer token required.
-- `GET /api/v1/admin/devices` — list devices. Admin bearer token required.
-- `DELETE /api/v1/admin/devices/{deviceId}` — revoke a device. Admin bearer token required.
+- `POST /api/v1/admin/pairings` — create a one-time pairing code. Administrator login required.
+- `GET /api/v1/admin/pairings/{code}` — retrieve pairing URL and QR PNG data. Administrator login required.
+- `GET /api/v1/admin/devices` — list devices. Administrator login required.
+- `DELETE /api/v1/admin/devices/{deviceId}` — revoke a device. Administrator login required.
 - `POST /api/v1/pair` — claim a pairing code with `{"code":"12345678","deviceName":"My phone"}`; returns a device token.
 - `GET /api/v1/sync?since={revision}` — fetch up to 1,000 changes after a cursor. Device bearer token required. The response cursor is the last delivered revision; continue requesting while `hasMore` is true.
 - `POST /api/v1/sync` — submit up to 500 changes. Device bearer token required.
@@ -52,7 +58,7 @@ Each accepted change receives a monotonically increasing server revision. A dele
 
 Prefer exposing the service only on your LAN or Tailscale network. Do not forward port 8787 directly to the public internet. For remote access, use Tailscale or put it behind a trusted HTTPS reverse proxy. The service itself currently speaks HTTP; bearer tokens must not cross an untrusted network in plaintext.
 
-The admin token grants full device-management access. Back up the SQLite database and keep the volume private. Revoking a device invalidates its token immediately.
+The administrator account grants full device-management access. Passwords are stored as salted scrypt hashes, not plaintext. Dashboard sessions use random bearer tokens whose hashes are stored in SQLite and expire after 30 days. Back up the SQLite database and keep the volume private. Revoking a device invalidates its token immediately.
 
 ## Resource footprint
 
