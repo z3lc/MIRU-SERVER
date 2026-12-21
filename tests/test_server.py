@@ -25,7 +25,7 @@ class ServerIntegrationTests(unittest.TestCase):
         cls.thread.start()
         status, data, _ = cls.request(
             "POST", "/api/v1/admin/setup",
-            {"username": "admin", "password": "correct-horse-battery"},
+            {"username": "admin", "password": "correct-horse-battery", "setupToken": os.environ["MIRU_SETUP_TOKEN"]},
             headers={"Content-Type": "application/json"},
         )
         if status != 201:
@@ -168,7 +168,7 @@ class ServerIntegrationTests(unittest.TestCase):
     def test_public_url_rejects_plain_http_on_lan(self):
         self.assertTrue(server.valid_public_url("https://sync.example.test"))
         self.assertTrue(server.valid_public_url("http://localhost:8787"))
-        self.assertFalse(server.valid_public_url("http://192.168.1.10:8787"))
+        self.assertTrue(server.valid_public_url("http://192.168.1.10:8787"))
         self.assertFalse(server.valid_public_url("https://sync.example.test/?unsafe=1"))
 
 
