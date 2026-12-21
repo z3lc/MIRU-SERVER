@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""MIRU-SERVER: small self-hosted sync service. Python stdlib + SQLite."""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import secrets
+import sqlite3
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import segno
+
+VERSION = "0.1.0"
+HOST = os.environ.get("MIRU_HOST", "0.0.0.0")
+PORT = int(os.environ.get("MIRU_PORT", "8787"))
+DATA = Path(os.environ.get("MIRU_DATA_DIR", "/data"))
+DB_PATH = DATA / "miru-server.sqlite3"
+STATIC = Path(__file__).parent / "static"
+PAIR_TTL = 600
+MAX_BODY = 2 * 1024 * 1024
+MAX_CHANGES = 500
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("miru-server")
+
+
+def digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def connect() -> sqlite3.Connection:
+    db = sqlite3.connect(DB_PATH, timeout=10)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA synchronous=NORMAL")
+    db.execute("PRAGMA foreign_keys=ON")
+    return db
+
+
+def initialise() -> str:
+    DATA.mkdir(parents=True, exist_ok=True)
+    os.chmod(DATA, 0o700)
+    with connect() as db:
+        db.executescript("""
+        CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS devices (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+          created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS pairings (
+          code_hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+          used INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS state (
+          namespace TEXT NOT NULL, item_key TEXT NOT NULL, value_json TEXT,
+          deleted INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL, device_id TEXT NOT NULL,
+          PRIMARY KEY(namespace, item_key)
+        );
+        CREATE TABLE IF NOT EXISTS changes (
+          revision INTEGER PRIMARY KEY AUTOINCREMENT, namespace TEXT NOT NULL,
+          item_key TEXT NOT NULL, value_json TEXT, deleted INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL, device_id TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS changes_revision ON changes(revision);
+        """)
+        row = db.execute("SELECT value FROM meta WHERE key='admin_token'").fetchone()
+        if row:
+            return row["value"]
+        token = secrets.token_urlsafe(32)
+        db.execute("INSERT INTO meta(key,value) VALUES('admin_token',?)", (token,))
+        return token
+
+
+ADMIN_TOKEN = initialise()
+
+
+def clean_name(value: object) -> str:
+    name = str(value or "").strip()
+    return name[:64] or "MIRU device"
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "MIRU-SERVER/" + VERSION
+
+    def log_message(self, fmt: str, *args) -> None:
+        log.info("%s - %s", self.address_string(), fmt % args)
+
+    def send_json(self, status: int, payload: object) -> None:
+        body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def body(self) -> dict:
+        length = int(self.headers.get("Content-Length", "0"))
+        if length < 0 or length > MAX_BODY:
+            raise ValueError("Request body too large")
+        raw = self.rfile.read(length) if length else b"{}"
+        value = json.loads(raw)
+        if not isinstance(value, dict):
+            raise ValueError("Expected a JSON object")
+        return value
+
+    def admin(self) -> bool:
+        supplied = self.headers.get("Authorization", "")
+        return secrets.compare_digest(supplied.removeprefix("Bearer "), ADMIN_TOKEN)
+
+    def device(self):
+        supplied = self.headers.get("Authorization", "")
+        if not supplied.startswith("Bearer "):
+            return None
+        token_hash = digest(supplied[7:])
+        with connect() as db:
+            row = db.execute(
+                "SELECT id,name FROM devices WHERE token_hash=? AND revoked=0",
+                (token_hash,),
+            ).fetchone()
+            if row:
+                db.execute("UPDATE devices SET last_seen=? WHERE id=?", (int(time.time()), row["id"]))
+            return row
+
+    def do_GET(self) -> None:
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/api/v1/health":
+            with connect() as db:
+                revision = db.execute("SELECT COALESCE(MAX(revision),0) FROM changes").fetchone()[0]
+                count = db.execute("SELECT COUNT(*) FROM devices WHERE revoked=0").fetchone()[0]
+            return self.send_json(200, {"ok": True, "name": "MIRU-SERVER", "version": VERSION,
+                                        "port": PORT, "revision": revision, "devices": count})
+        if path == "/api/v1/admin/devices":
+            if not self.admin():
+                return self.send_json(401, {"error": "Admin token required"})
+            with connect() as db:
+                rows = db.execute(
+                    "SELECT id,name,created_at,last_seen,revoked FROM devices ORDER BY created_at DESC"
+                ).fetchall()
+            return self.send_json(200, {"devices": [dict(row) for row in rows]})
+        if path.startswith("/api/v1/admin/pairings/"):
+            if not self.admin():
+                return self.send_json(401, {"error": "Admin token required"})
+            code = path.rsplit("/", 1)[-1].upper()
+            with connect() as db:
+                row = db.execute(
+                    "SELECT expires_at,used FROM pairings WHERE code_hash=?", (digest(code),)
+                ).fetchone()
+            if not row or row["used"] or row["expires_at"] < int(time.time()):
+                return self.send_json(404, {"error": "Pairing code expired or unavailable"})
+            base = os.environ.get("MIRU_PUBLIC_URL", "").rstrip("/")
+            if not base:
+                base = f"http://{self.headers.get('Host', f'localhost:{PORT}')}"
+            uri = f"{base}/pair?code={urllib.parse.quote(code)}"
+            qr = segno.make(uri, error="m")
+            import io
+            output = io.BytesIO()
+            qr.save(output, kind="svg", xmldecl=False, scale=5, border=2)
+            return self.send_json(200, {"code": code, "expiresAt": row["expires_at"],
+                                        "pairUrl": uri, "qrSvg": output.getvalue().decode()})
+        if path == "/api/v1/sync":
+            device = self.device()
+            if not device:
+                return self.send_json(401, {"error": "Device authentication required"})
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                cursor = max(0, int(query.get("since", ["0"])[0]))
+            except ValueError:
+                return self.send_json(400, {"error": "Invalid sync cursor"})
+            with connect() as db:
+                rows = db.execute(
+                    "SELECT revision,namespace,item_key,value_json,deleted,updated_at,device_id "
+                    "FROM changes WHERE revision>? ORDER BY revision LIMIT 1000", (cursor,)
+                ).fetchall()
+                latest = db.execute("SELECT COALESCE(MAX(revision),0) FROM changes").fetchone()[0]
+            changes = [{
+                "revision": row["revision"], "namespace": row["namespace"], "key": row["item_key"],
+                "value": json.loads(row["value_json"]) if row["value_json"] is not None else None,
+                "deleted": bool(row["deleted"]), "updatedAt": row["updated_at"],
+                "deviceId": row["device_id"],
+            } for row in rows]
+            return self.send_json(200, {"changes": changes, "cursor": latest, "hasMore": len(rows) == 1000})
+        if path == "/" or path == "/index.html":
+            return self.serve_static("index.html")
+        if path == "/favicon.ico":
+            self.send_response(204)
+            self.end_headers()
+            return
+        return self.send_json(404, {"error": "Not found"})
+
+    def do_POST(self) -> None:
+        path = urllib.parse.urlparse(self.path).path
+        try:
+            payload = self.body()
+        except (ValueError, json.JSONDecodeError) as error:
+            return self.send_json(400, {"error": str(error)})
+        if path == "/api/v1/admin/pairings":
+            if not self.admin():
+                return self.send_json(401, {"error": "Admin token required"})
+            code = f"{secrets.randbelow(100000000):08d}"
+            now = int(time.time())
+            with connect() as db:
+                db.execute("DELETE FROM pairings WHERE expires_at<? OR used=1", (now,))
+                db.execute("INSERT INTO pairings(code_hash,created_at,expires_at) VALUES(?,?,?)",
+                           (digest(code), now, now + PAIR_TTL))
+            log.info("New device pairing code created (expires in %ss)", PAIR_TTL)
+            return self.send_json(201, {"code": code, "expiresAt": now + PAIR_TTL})
+        if path == "/api/v1/pair":
+            code = str(payload.get("code", "")).strip().upper()
+            name = clean_name(payload.get("deviceName"))
+            if len(code) != 8 or not code.isdigit():
+                return self.send_json(400, {"error": "Enter the 8-digit pairing code"})
+            token = secrets.token_urlsafe(40)
+            device_id = secrets.token_hex(12)
+            now = int(time.time())
+            with connect() as db:
+                row = db.execute("SELECT expires_at,used FROM pairings WHERE code_hash=?", (digest(code),)).fetchone()
+                if not row or row["used"] or row["expires_at"] < now:
+                    return self.send_json(400, {"error": "Pairing code is invalid or expired"})
+                db.execute("UPDATE pairings SET used=1 WHERE code_hash=?", (digest(code),))
+                db.execute("INSERT INTO devices(id,name,token_hash,created_at,last_seen) VALUES(?,?,?,?,?)",
+                           (device_id, name, digest(token), now, now))
+            log.info("Device paired: %s (%s)", name, device_id)
+            return self.send_json(201, {"deviceId": device_id, "deviceName": name, "token": token,
+                                        "server": f"http://{self.headers.get('Host', f'localhost:{PORT}')}"})
+        if path == "/api/v1/sync":
+            device = self.device()
+            if not device:
+                return self.send_json(401, {"error": "Device authentication required"})
+            changes = payload.get("changes")
+            if not isinstance(changes, list) or len(changes) > MAX_CHANGES:
+                return self.send_json(400, {"error": f"changes must be an array of at most {MAX_CHANGES} items"})
+            accepted = 0
+            now = int(time.time())
+            with connect() as db:
+                for change in changes:
+                    if not isinstance(change, dict):
+                        continue
+                    namespace = str(change.get("namespace", "")).strip()
+                    key = str(change.get("key", "")).strip()
+                    deleted = bool(change.get("deleted", False))
+                    if not namespace or len(namespace) > 64 or not key or len(key) > 512:
+                        continue
+                    value = None if deleted else json.dumps(change.get("value"), separators=(",", ":"), ensure_ascii=False)
+                    if value is not None and len(value.encode()) > 1024 * 1024:
+                        continue
+                    timestamp = now
+                    db.execute(
+                        "INSERT INTO changes(namespace,item_key,value_json,deleted,updated_at,device_id) VALUES(?,?,?,?,?,?)",
+                        (namespace, key, value, int(deleted), timestamp, device["id"]),
+                    )
+                    revision = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+                    db.execute(
+                        "INSERT INTO state(namespace,item_key,value_json,deleted,revision,updated_at,device_id) "
+                        "VALUES(?,?,?,?,?,?,?) ON CONFLICT(namespace,item_key) DO UPDATE SET "
+                        "value_json=excluded.value_json,deleted=excluded.deleted,revision=excluded.revision,"
+                        "updated_at=excluded.updated_at,device_id=excluded.device_id",
+                        (namespace, key, value, int(deleted), revision, timestamp, device["id"]),
+                    )
+                    accepted += 1
+            return self.send_json(200, {"accepted": accepted})
+        return self.send_json(404, {"error": "Not found"})
+
+    def do_DELETE(self) -> None:
+        path = urllib.parse.urlparse(self.path).path
+        if not path.startswith("/api/v1/admin/devices/") or not self.admin():
+            return self.send_json(401, {"error": "Admin token required"})
+        device_id = path.rsplit("/", 1)[-1]
+        with connect() as db:
+            result = db.execute("UPDATE devices SET revoked=1 WHERE id=?", (device_id,))
+        if result.rowcount:
+            log.info("Device revoked: %s", device_id)
+            return self.send_json(200, {"ok": True})
+        return self.send_json(404, {"error": "Device not found"})
+
+    def serve_static(self, name: str) -> None:
+        path = STATIC / name
+        if not path.is_file():
+            return self.send_json(404, {"error": "Not found"})
+        body = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+if __name__ == "__main__":
+    log.info("MIRU-SERVER %s starting on %s:%s", VERSION, HOST, PORT)
+    log.info("Database: %s", DB_PATH)
+    log.warning("FIRST RUN ADMIN TOKEN: %s", ADMIN_TOKEN)
+    log.info("Keep this token private. The dashboard asks for it once per browser.")
+    Server((HOST, PORT), Handler).serve_forever()
