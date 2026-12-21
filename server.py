@@ -337,10 +337,9 @@ class Handler(BaseHTTPRequestHandler):
                 ).fetchone()
             if not row or row["used"] or row["expires_at"] < int(time.time()):
                 return self.send_json(404, {"error": "Pairing code expired or unavailable"})
-            base = os.environ.get("MIRU_PUBLIC_URL", "").rstrip("/")
-            if not base:
-                base = f"http://{self.headers.get('Host', f'localhost:{PORT}')}"
-            uri = f"{base}/pair?code={urllib.parse.quote(code)}"
+            if not PUBLIC_URL or not valid_public_url(PUBLIC_URL):
+                return self.send_json(503, {"error": "Pairing requires a valid MIRU_PUBLIC_URL (HTTPS recommended)."})
+            uri = f"{PUBLIC_URL}/pair?code={urllib.parse.quote(code)}"
             qr = segno.make(uri, error="m")
             import io
             output = io.BytesIO()
@@ -362,20 +361,28 @@ class Handler(BaseHTTPRequestHandler):
                     "SELECT revision,namespace,item_key,value_json,deleted,updated_at,device_id "
                     "FROM changes WHERE revision>? ORDER BY revision LIMIT 1001", (cursor,)
                 ).fetchall()
-            has_more = len(rows) > 1000
-            rows = rows[:1000]
-            if rows:
+            changes = []
+            response_bytes = 256
+            for row in rows[:1000]:
+                change = {
+                    "revision": row["revision"], "namespace": row["namespace"], "key": row["item_key"],
+                    "value": json.loads(row["value_json"]) if row["value_json"] is not None else None,
+                    "deleted": bool(row["deleted"]), "updatedAt": row["updated_at"],
+                    "deviceId": row["device_id"],
+                }
+                change_bytes = len(json.dumps(change, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) + 1
+                if changes and response_bytes + change_bytes > MAX_SYNC_RESPONSE:
+                    break
+                changes.append(change)
+                response_bytes += change_bytes
+            has_more = len(rows) > len(changes)
+            next_cursor = changes[-1]["revision"] if changes else cursor
+            if changes:
                 with connect() as db:
                     record_sync_events(db, device["id"], [
-                        {"namespace": row["namespace"], "key": row["item_key"], "device_id": row["device_id"]} for row in rows
+                        {"namespace": change["namespace"], "key": change["key"], "device_id": change["deviceId"]}
+                        for change in changes
                     ], "download")
-            next_cursor = rows[-1]["revision"] if rows else cursor
-            changes = [{
-                "revision": row["revision"], "namespace": row["namespace"], "key": row["item_key"],
-                "value": json.loads(row["value_json"]) if row["value_json"] is not None else None,
-                "deleted": bool(row["deleted"]), "updatedAt": row["updated_at"],
-                "deviceId": row["device_id"],
-            } for row in rows]
             return self.send_json(200, {"changes": changes, "cursor": next_cursor, "hasMore": has_more})
         if path == "/" or path == "/index.html":
             return self.serve_static("index.html")
