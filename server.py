@@ -406,8 +406,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/v1/admin/setup":
             if self.rate_limit("setup", 5):
                 return self.send_json(429, {"error": "Too many setup attempts. Try again later."})
-            if not SETUP_TOKEN:
-                return self.send_json(503, {"error": "Initial setup is disabled until MIRU_SETUP_TOKEN is configured."})
+            if len(SETUP_TOKEN) < 32:
+                return self.send_json(503, {"error": "MIRU_SETUP_TOKEN must be configured with at least 32 characters before initial setup."})
             supplied_setup_token = str(payload.get("setupToken", ""))
             if not secrets.compare_digest(supplied_setup_token, SETUP_TOKEN):
                 return self.send_json(403, {"error": "Invalid setup token."})
@@ -614,8 +614,8 @@ if __name__ == "__main__":
     log.info("Database: %s", DB_PATH)
     if PUBLIC_URL and not valid_public_url(PUBLIC_URL):
         raise SystemExit("MIRU_PUBLIC_URL must be an absolute HTTPS URL (HTTP is allowed only for localhost/loopback).")
-    if FIRST_RUN and not SETUP_TOKEN:
-        log.warning("Initial administrator setup is locked until MIRU_SETUP_TOKEN is configured.")
+    if FIRST_RUN and len(SETUP_TOKEN) < 32:
+        log.warning("Initial administrator setup is locked until a 32-character MIRU_SETUP_TOKEN is configured.")
     if FIRST_RUN:
         log.warning("FIRST RUN: open the dashboard to create your administrator username and password.")
     else:
