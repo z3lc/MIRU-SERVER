@@ -193,6 +193,10 @@ def sync_category(key: str) -> str:
         return "saved posts"
     if key.startswith("miru-followed-artists/"):
         return "following"
+    if key == "miru-recent-searches":
+        return "search history"
+    if key == "miru-search-tabs":
+        return "open tabs"
     return "other data"
 
 
@@ -213,14 +217,18 @@ def record_sync_events(db: sqlite3.Connection, device_id: str, changes: list[dic
             "saved posts": "saved post" if count == 1 else "saved posts",
             "following": "followed artist" if count == 1 else "followed artists",
             "settings": "settings",
+            "search history": "search history update" if count == 1 else "search history updates",
+            "open tabs": "open tab workspace" if count == 1 else "open tab workspaces",
             "other data": "other record" if count == 1 else "other records",
         }
         verb = "Synced" if direction == "upload" else "Received"
         suffix = "to server" if direction == "upload" else "from another device"
+        message = f"{verb} {count} {labels[category]} {suffix}"
         db.execute(
             "INSERT INTO device_events(device_id,created_at,message) VALUES(?,?,?)",
-            (device_id, now, f"{verb} {count} {labels[category]} {suffix}"),
+            (device_id, now, message),
         )
+        log.info("Sync %s: device=%s, %s", direction, device_id, message)
         db.execute(
             "DELETE FROM device_events WHERE device_id=? AND id NOT IN "
             "(SELECT id FROM device_events WHERE device_id=? ORDER BY id DESC LIMIT 200)",
