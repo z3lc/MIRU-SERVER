@@ -45,6 +45,8 @@ MIRU synchronises:
 - Favourite membership and favourite post metadata.
 - Saved post metadata.
 - Followed artists.
+- Recent search history.
+- Open search tabs, including each tab's query, selected tags, provider, current page, and active tab.
 - Deletions, which are shared with other devices.
 
 Downloaded files, download history, provider credentials and image data are not synced.
@@ -53,7 +55,7 @@ Downloaded files, download history, provider credentials and image data are not 
 
 The server is the shared source of truth. MIRU clients upload changes to it and retrieve changes made by other paired devices. The server assigns each change a revision, so clients can catch up from their last sync.
 
-Separate favourite and saved-post records are combined across devices. If the same record is changed in more than one place, the latest accepted server revision wins. Preference changes use the same latest-revision rule.
+Separate favourite and saved-post records are combined across devices. If the same record is changed in more than one place, the latest accepted server revision wins. Preference changes, search history, and the tab workspace use the same latest-revision rule. The tab workspace is synced as one document, so the most recently accepted tab-workspace update replaces the previous workspace on other devices.
 
 The server stores sync metadata and change history in SQLite. **Image files never leave the clients:** they stay in each MIRU client's encrypted local vault. The server does not store, proxy or back up image files.
 
