@@ -409,6 +409,20 @@ class Handler(BaseHTTPRequestHandler):
                     "SELECT revision,namespace,item_key,value_json,deleted,updated_at,device_id "
                     "FROM changes WHERE revision>? ORDER BY revision LIMIT 1001", (cursor,)
                 ).fetchall()
+                previous_settings_row = db.execute(
+                    "SELECT value_json,deleted FROM changes WHERE namespace='localstorage' "
+                    "AND item_key='miru-settings' AND revision<=? ORDER BY revision DESC LIMIT 1",
+                    (cursor,),
+                ).fetchone()
+            previous_sources = {}
+            try:
+                if previous_settings_row and not previous_settings_row["deleted"] and previous_settings_row["value_json"] is not None:
+                    previous_raw = json.loads(previous_settings_row["value_json"])
+                    previous_settings = json.loads(previous_raw) if isinstance(previous_raw, str) else previous_raw
+                    if isinstance(previous_settings, dict) and isinstance(previous_settings.get("sources"), dict):
+                        previous_sources = previous_settings["sources"]
+            except (TypeError, ValueError, json.JSONDecodeError):
+                previous_sources = {}
             changes = []
             response_bytes = 256
             for row in rows[:1000]:
@@ -426,11 +440,35 @@ class Handler(BaseHTTPRequestHandler):
             has_more = len(rows) > len(changes)
             next_cursor = changes[-1]["revision"] if changes else cursor
             if changes:
+                activity_changes = [
+                    {"namespace": change["namespace"], "key": change["key"], "value": change["value"],
+                     "deleted": change["deleted"], "device_id": change["deviceId"]}
+                    for change in changes
+                ]
+                for change in changes:
+                    if change["namespace"] != "localstorage" or change["key"] != "miru-settings":
+                        continue
+                    next_sources = {}
+                    try:
+                        raw = change["value"]
+                        settings_value = json.loads(raw) if isinstance(raw, str) else raw
+                        if isinstance(settings_value, dict) and isinstance(settings_value.get("sources"), dict):
+                            next_sources = settings_value["sources"]
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        continue
+                    for source_name in sorted(set(previous_sources) | set(next_sources)):
+                        old_enabled = bool(previous_sources.get(source_name, False))
+                        new_enabled = bool(next_sources.get(source_name, False))
+                        if old_enabled != new_enabled:
+                            activity_changes.append({
+                                "namespace": "localstorage",
+                                "key": "miru-source-toggle/" + str(source_name),
+                                "device_id": change["deviceId"],
+                                "detail": {"source": str(source_name), "enabled": new_enabled},
+                            })
+                    previous_sources = next_sources
                 with database() as db:
-                    record_sync_events(db, device["id"], [
-                        {"namespace": change["namespace"], "key": change["key"], "value": change["value"], "deleted": change["deleted"], "device_id": change["deviceId"]}
-                        for change in changes
-                    ], "download")
+                    record_sync_events(db, device["id"], activity_changes, "download")
             return self.send_json(200, {"changes": changes, "cursor": next_cursor, "hasMore": has_more})
         if path == "/" or path == "/index.html":
             return self.serve_static("index.html")
