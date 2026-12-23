@@ -244,7 +244,7 @@ class ServerIntegrationTests(unittest.TestCase):
     def test_z_pair_rate_limit(self):
         with server.RATE_LIMIT_LOCK:
             server.RATE_LIMITS.pop("pair:127.0.0.1", None)
-        for _ in range(15):
+        for _ in range(20):
             status, _, _ = self.request("POST", "/api/v1/pair", {"code": "00000000"})
             self.assertEqual(status, 400)
         status, _, _ = self.request("POST", "/api/v1/pair", {"code": "00000000"})
