@@ -174,7 +174,7 @@ class ServerIntegrationTests(unittest.TestCase):
         status, dashboard, _ = self.request("GET", "/api/v1/admin/devices", token=self.admin_token)
         self.assertEqual(status, 200)
         device = next(item for item in dashboard["devices"] if item["id"] == paired["deviceId"])
-        source_details = [detail for item in device["logs"] if "source settings" in item["message"]
+        source_details = [detail for item in device["logs"] if "source setting" in item["message"]
                           for detail in json.loads(item["details_json"])]
         self.assertEqual({item["source"] for item in source_details}, {"Danbooru", "TBIB"})
         self.assertTrue(any(item["enabled"] for item in source_details))
@@ -242,6 +242,8 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertFalse(server.valid_public_url("https://sync.example.test/?unsafe=1"))
 
     def test_z_pair_rate_limit(self):
+        with server.RATE_LIMIT_LOCK:
+            server.RATE_LIMITS.pop("pair:127.0.0.1", None)
         for _ in range(15):
             status, _, _ = self.request("POST", "/api/v1/pair", {"code": "00000000"})
             self.assertEqual(status, 400)
