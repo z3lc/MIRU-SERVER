@@ -144,7 +144,7 @@ async function refresh(){
      for(const detail of details){const row=document.createElement("div");
       if(detail.source&&typeof detail.enabled==="boolean"){row.textContent=(detail.enabled?"Enabled source: ":"Disabled source: ")+detail.source}
       else{const heading=document.createElement("span");heading.textContent=[detail.name||"Image",detail.source,detail.id?"#"+detail.id:""].filter(Boolean).join(" · ");row.append(heading);
-       const href=detail.url||detail.imageUrl;if(typeof href==="string"&&/^https?:\\/\\//i.test(href)){const link=document.createElement("a");link.href=href;link.target="_blank";link.rel="noopener noreferrer";link.textContent=href;row.append(link)}}
+       const href=detail.url||detail.imageUrl;if(typeof href==="string"&&/^https?:\/\//i.test(href)){const link=document.createElement("a");link.href=href;link.target="_blank";link.rel="noopener noreferrer";link.textContent=href;row.append(link)}}
       extra.append(row)}
      line.append(summary,extra)}
     logs.append(line);
