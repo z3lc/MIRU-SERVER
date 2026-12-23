@@ -179,6 +179,15 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertEqual({item["source"] for item in source_details}, {"Danbooru", "TBIB"})
         self.assertTrue(any(item["enabled"] for item in source_details))
         self.assertTrue(any(not item["enabled"] for item in source_details))
+
+        receiver = self.pair_device("Receiving device")
+        status, received, _ = self.request("GET", "/api/v1/sync?since=0", token=receiver["token"])
+        self.assertEqual(status, 200)
+        status, dashboard, _ = self.request("GET", "/api/v1/admin/devices", token=self.admin_token)
+        receiving_device = next(item for item in dashboard["devices"] if item["id"] == receiver["deviceId"])
+        received_source_details = [detail for item in receiving_device["logs"] if "source setting" in item["message"]
+                                   for detail in json.loads(item["details_json"])]
+        self.assertTrue(any(item["source"] == "TBIB" and not item["enabled"] for item in received_source_details))
         image_log = next(item for item in device["logs"] if "favourite metadata" in item["message"])
         image_details = json.loads(image_log["details_json"])
         self.assertEqual(image_details[0]["name"], "Test artwork")
