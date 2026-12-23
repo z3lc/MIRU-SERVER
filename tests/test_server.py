@@ -148,6 +148,52 @@ class ServerIntegrationTests(unittest.TestCase):
         with server.database() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM changes WHERE device_id=?", (paired["deviceId"],)).fetchone()[0], 2)
 
+    def test_sync_activity_includes_source_and_image_details(self):
+        paired = self.pair_device("Detailed sync test")
+        post = {"id": 12345, "source": "Danbooru", "title": "Test artwork",
+                "postUrl": "https://danbooru.donmai.us/posts/12345",
+                "imageUrl": "https://cdn.example.test/test.jpg"}
+        status, result, _ = self.request(
+            "POST", "/api/v1/sync",
+            {"changes": [
+                {"namespace": "localstorage", "key": "miru-settings",
+                 "value": json.dumps({"sources": {"Danbooru": True, "TBIB": True}})},
+                {"namespace": "localstorage", "key": "miru-favourite-posts/Danbooru%3A12345", "value": json.dumps(post)},
+            ]},
+            paired["token"],
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(result["accepted"], 2)
+        status, result, _ = self.request(
+            "POST", "/api/v1/sync",
+            {"changes": [{"namespace": "localstorage", "key": "miru-settings",
+                          "value": json.dumps({"sources": {"Danbooru": True, "TBIB": False}})}]},
+            paired["token"],
+        )
+        self.assertEqual(status, 200)
+        status, dashboard, _ = self.request("GET", "/api/v1/admin/devices", token=self.admin_token)
+        self.assertEqual(status, 200)
+        device = next(item for item in dashboard["devices"] if item["id"] == paired["deviceId"])
+        source_details = [detail for item in device["logs"] if "source setting" in item["message"]
+                          for detail in json.loads(item["details_json"])]
+        self.assertEqual({item["source"] for item in source_details}, {"Danbooru", "TBIB"})
+        self.assertTrue(any(item["enabled"] for item in source_details))
+        self.assertTrue(any(not item["enabled"] for item in source_details))
+
+        receiver = self.pair_device("Receiving device")
+        status, received, _ = self.request("GET", "/api/v1/sync?since=0", token=receiver["token"])
+        self.assertEqual(status, 200)
+        status, dashboard, _ = self.request("GET", "/api/v1/admin/devices", token=self.admin_token)
+        receiving_device = next(item for item in dashboard["devices"] if item["id"] == receiver["deviceId"])
+        received_source_details = [detail for item in receiving_device["logs"] if "source setting" in item["message"]
+                                   for detail in json.loads(item["details_json"])]
+        self.assertTrue(any(item["source"] == "TBIB" and not item["enabled"] for item in received_source_details))
+        image_log = next(item for item in device["logs"] if "favourite metadata" in item["message"])
+        image_details = json.loads(image_log["details_json"])
+        self.assertEqual(image_details[0]["name"], "Test artwork")
+        self.assertEqual(image_details[0]["id"], "12345")
+        self.assertEqual(image_details[0]["url"], "https://danbooru.donmai.us/posts/12345")
+
     def test_admin_revocation_blocks_device_but_keeps_sync_history(self):
         paired = self.pair_device("Admin revoke test")
         status, result, _ = self.request(
@@ -205,7 +251,9 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertFalse(server.valid_public_url("https://sync.example.test/?unsafe=1"))
 
     def test_z_pair_rate_limit(self):
-        for _ in range(15):
+        with server.RATE_LIMIT_LOCK:
+            server.RATE_LIMITS.pop("pair:127.0.0.1", None)
+        for _ in range(20):
             status, _, _ = self.request("POST", "/api/v1/pair", {"code": "00000000"})
             self.assertEqual(status, 400)
         status, _, _ = self.request("POST", "/api/v1/pair", {"code": "00000000"})

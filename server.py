@@ -128,11 +128,15 @@ def initialise() -> bool:
         );
         CREATE TABLE IF NOT EXISTS device_events (
           id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL,
-          created_at INTEGER NOT NULL, message TEXT NOT NULL
+          created_at INTEGER NOT NULL, message TEXT NOT NULL,
+          details_json TEXT NOT NULL DEFAULT '[]'
         );
         CREATE INDEX IF NOT EXISTS device_events_device ON device_events(device_id, id DESC);
         CREATE INDEX IF NOT EXISTS changes_revision ON changes(revision);
         """)
+        event_columns = {row["name"] for row in db.execute("PRAGMA table_info(device_events)")}
+        if "details_json" not in event_columns:
+            db.execute("ALTER TABLE device_events ADD COLUMN details_json TEXT NOT NULL DEFAULT '[]'")
         # Retire the old generated admin token. Existing sync data and paired
         # device credentials remain untouched; the dashboard account is set up
         # once after this upgrade.
@@ -185,6 +189,8 @@ def clean_name(value: object) -> str:
 def sync_category(key: str) -> str:
     if key == "miru-settings":
         return "settings"
+    if key.startswith("miru-source-toggle/"):
+        return "sources"
     if key.startswith("miru-favourites/"):
         return "favourites"
     if key.startswith("miru-favourite-posts/"):
@@ -200,8 +206,35 @@ def sync_category(key: str) -> str:
     return "other data"
 
 
+def sync_detail(change: dict) -> dict | None:
+    detail = change.get("detail")
+    if isinstance(detail, dict):
+        return detail
+    key = str(change.get("key", ""))
+    if not (key.startswith("miru-favourite-posts/") or key.startswith("miru-saved-posts/")):
+        return None
+    value = change.get("value")
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            return None
+    if not isinstance(value, dict):
+        return None
+    source = str(value.get("source") or "").strip()
+    post_id = str(value.get("id") or "").strip()
+    name = str(value.get("title") or value.get("description") or value.get("artist") or "").strip()
+    url = str(value.get("postUrl") or value.get("imageUrl") or "").strip()
+    image_url = str(value.get("imageUrl") or "").strip()
+    if not name:
+        name = source or "Untitled image"
+    return {"name": name[:240], "url": url[:2048], "imageUrl": image_url[:2048],
+            "source": source[:120], "id": post_id[:80]}
+
+
 def record_sync_events(db: sqlite3.Connection, device_id: str, changes: list[dict], direction: str) -> None:
     counts: dict[str, int] = {}
+    details: dict[str, list[dict]] = {}
     for change in changes:
         if change.get("namespace") != "localstorage":
             continue
@@ -209,6 +242,9 @@ def record_sync_events(db: sqlite3.Connection, device_id: str, changes: list[dic
             continue
         category = sync_category(str(change.get("key", "")))
         counts[category] = counts.get(category, 0) + 1
+        detail = sync_detail(change)
+        if detail:
+            details.setdefault(category, []).append(detail)
     now = int(time.time())
     for category, count in sorted(counts.items()):
         labels = {
@@ -217,16 +253,17 @@ def record_sync_events(db: sqlite3.Connection, device_id: str, changes: list[dic
             "saved posts": "saved post" if count == 1 else "saved posts",
             "following": "followed artist" if count == 1 else "followed artists",
             "settings": "settings",
+            "sources": "source setting" if count == 1 else "source settings",
             "search history": "search history update" if count == 1 else "search history updates",
             "open tabs": "open tab workspace" if count == 1 else "open tab workspaces",
             "other data": "other record" if count == 1 else "other records",
         }
         verb = "Synced" if direction == "upload" else "Received"
-        suffix = "to server" if direction == "upload" else "from another device"
+        suffix = "DEVICE → SERVER" if direction == "upload" else "SERVER → DEVICE"
         message = f"{verb} {count} {labels[category]} {suffix}"
         db.execute(
-            "INSERT INTO device_events(device_id,created_at,message) VALUES(?,?,?)",
-            (device_id, now, message),
+            "INSERT INTO device_events(device_id,created_at,message,details_json) VALUES(?,?,?,?)",
+            (device_id, now, message, json.dumps(details.get(category, []), separators=(",", ":"), ensure_ascii=False)),
         )
         log.info("Sync %s: device=%s, %s", direction, device_id, message)
         db.execute(
@@ -333,7 +370,7 @@ class Handler(BaseHTTPRequestHandler):
                 for row in rows:
                     device_data = dict(row)
                     device_data["logs"] = [dict(event) for event in db.execute(
-                        "SELECT id,created_at,message FROM device_events WHERE device_id=? "
+                        "SELECT id,created_at,message,details_json FROM device_events WHERE device_id=? "
                         "ORDER BY id DESC LIMIT 40", (row["id"],)
                     ).fetchall()]
                     devices.append(device_data)
@@ -372,6 +409,20 @@ class Handler(BaseHTTPRequestHandler):
                     "SELECT revision,namespace,item_key,value_json,deleted,updated_at,device_id "
                     "FROM changes WHERE revision>? ORDER BY revision LIMIT 1001", (cursor,)
                 ).fetchall()
+                previous_settings_row = db.execute(
+                    "SELECT value_json,deleted FROM changes WHERE namespace='localstorage' "
+                    "AND item_key='miru-settings' AND revision<=? ORDER BY revision DESC LIMIT 1",
+                    (cursor,),
+                ).fetchone()
+            previous_sources = {}
+            try:
+                if previous_settings_row and not previous_settings_row["deleted"] and previous_settings_row["value_json"] is not None:
+                    previous_raw = json.loads(previous_settings_row["value_json"])
+                    previous_settings = json.loads(previous_raw) if isinstance(previous_raw, str) else previous_raw
+                    if isinstance(previous_settings, dict) and isinstance(previous_settings.get("sources"), dict):
+                        previous_sources = previous_settings["sources"]
+            except (TypeError, ValueError, json.JSONDecodeError):
+                previous_sources = {}
             changes = []
             response_bytes = 256
             for row in rows[:1000]:
@@ -389,11 +440,35 @@ class Handler(BaseHTTPRequestHandler):
             has_more = len(rows) > len(changes)
             next_cursor = changes[-1]["revision"] if changes else cursor
             if changes:
+                activity_changes = [
+                    {"namespace": change["namespace"], "key": change["key"], "value": change["value"],
+                     "deleted": change["deleted"], "device_id": change["deviceId"]}
+                    for change in changes
+                ]
+                for change in changes:
+                    if change["namespace"] != "localstorage" or change["key"] != "miru-settings":
+                        continue
+                    next_sources = {}
+                    try:
+                        raw = change["value"]
+                        settings_value = json.loads(raw) if isinstance(raw, str) else raw
+                        if isinstance(settings_value, dict) and isinstance(settings_value.get("sources"), dict):
+                            next_sources = settings_value["sources"]
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        continue
+                    for source_name in sorted(set(previous_sources) | set(next_sources)):
+                        old_enabled = bool(previous_sources.get(source_name, False))
+                        new_enabled = bool(next_sources.get(source_name, False))
+                        if old_enabled != new_enabled:
+                            activity_changes.append({
+                                "namespace": "localstorage",
+                                "key": "miru-source-toggle/" + str(source_name),
+                                "device_id": change["deviceId"],
+                                "detail": {"source": str(source_name), "enabled": new_enabled},
+                            })
+                    previous_sources = next_sources
                 with database() as db:
-                    record_sync_events(db, device["id"], [
-                        {"namespace": change["namespace"], "key": change["key"], "device_id": change["deviceId"]}
-                        for change in changes
-                    ], "download")
+                    record_sync_events(db, device["id"], activity_changes, "download")
             return self.send_json(200, {"changes": changes, "cursor": next_cursor, "hasMore": has_more})
         if path == "/" or path == "/index.html":
             return self.serve_static("index.html")
@@ -521,9 +596,37 @@ class Handler(BaseHTTPRequestHandler):
                     deleted = bool(change.get("deleted", False))
                     if not namespace or len(namespace) > 64 or not key or len(key) > 512:
                         continue
-                    value = None if deleted else json.dumps(change.get("value"), separators=(",", ":"), ensure_ascii=False)
+                    raw_value = change.get("value")
+                    value = None if deleted else json.dumps(raw_value, separators=(",", ":"), ensure_ascii=False)
                     if value is not None and len(value.encode()) > 1024 * 1024:
                         continue
+                    if key == "miru-settings" and not deleted:
+                        previous = db.execute(
+                            "SELECT value_json,deleted FROM state WHERE namespace=? AND item_key=?",
+                            (namespace, key),
+                        ).fetchone()
+                        previous_settings = {}
+                        next_settings = {}
+                        try:
+                            if previous and not previous["deleted"] and previous["value_json"] is not None:
+                                previous_raw = json.loads(previous["value_json"])
+                                previous_settings = json.loads(previous_raw) if isinstance(previous_raw, str) else previous_raw
+                            next_settings = json.loads(raw_value) if isinstance(raw_value, str) else raw_value
+                        except (TypeError, ValueError, json.JSONDecodeError):
+                            previous_settings, next_settings = {}, {}
+                        old_sources = previous_settings.get("sources", {}) if isinstance(previous_settings, dict) else {}
+                        new_sources = next_settings.get("sources", {}) if isinstance(next_settings, dict) else {}
+                        if isinstance(old_sources, dict) and isinstance(new_sources, dict):
+                            for source_name in sorted(set(old_sources) | set(new_sources)):
+                                old_enabled = bool(old_sources.get(source_name, False))
+                                new_enabled = bool(new_sources.get(source_name, False))
+                                if old_enabled != new_enabled:
+                                    accepted_changes.append({
+                                        "namespace": "localstorage",
+                                        "key": "miru-source-toggle/" + str(source_name),
+                                        "device_id": device["id"],
+                                        "detail": {"source": str(source_name), "enabled": new_enabled},
+                                    })
                     timestamp = now
                     db.execute(
                         "INSERT INTO changes(namespace,item_key,value_json,deleted,updated_at,device_id) VALUES(?,?,?,?,?,?)",
@@ -538,7 +641,7 @@ class Handler(BaseHTTPRequestHandler):
                         (namespace, key, value, int(deleted), revision, timestamp, device["id"]),
                     )
                     accepted += 1
-                    accepted_changes.append({"namespace": namespace, "key": key})
+                    accepted_changes.append({"namespace": namespace, "key": key, "value": raw_value, "deleted": deleted})
                 if accepted_changes:
                     record_sync_events(db, device["id"], accepted_changes, "upload")
             return self.send_json(200, {"accepted": accepted})
