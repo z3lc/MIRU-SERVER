@@ -56,6 +56,14 @@ label{display:block;margin-bottom:6px;color:#bbb;font-size:12px}
 .device-log time{flex:0 0 auto;color:#777;font-variant-numeric:tabular-nums}
 .device-log span{overflow-wrap:anywhere}
 .device-log-empty{color:#777;font-size:11px}
+.device-log-details{min-width:0}
+.device-log-details summary{list-style:none;cursor:pointer}
+.device-log-details summary::-webkit-details-marker{display:none}
+.device-log-details summary:after{content:"›";margin-left:auto;color:#777;font-size:14px}
+.device-log-details[open] summary:after{content:"⌄"}
+.device-log-extra{margin:5px 0 3px 62px;padding:7px 9px;border-left:2px solid #444;display:grid;gap:5px;color:#aaa;font:11px/1.45 ui-monospace,SFMono-Regular,monospace}
+.device-log-extra a{color:#9bbcff;overflow-wrap:anywhere}
+.device-log-extra span{overflow-wrap:anywhere}
 .device-state.revoked{color:#888}
 .empty{padding:12px 0;color:#999;font-size:12px}
 #pair{display:none;margin-top:16px;padding:14px;border:1px solid #444;border-radius:6px}
@@ -125,7 +133,22 @@ async function refresh(){
    if(!d.revoked)action.onclick=async()=>{if(!confirm("Unpair "+d.name+"?"))return;try{await api("/api/v1/admin/devices/"+encodeURIComponent(d.id),{method:"DELETE"});notify("Device unpaired");refresh()}catch(e){notify(e.message)}};
    el.append(action);
    const logs=document.createElement("div");logs.className="device-logs";
-   if(d.logs&&d.logs.length){for(const entry of d.logs.slice().reverse()){const line=document.createElement("div");line.className="device-log";const time=document.createElement("time");time.dateTime=new Date(entry.created_at*1000).toISOString();time.textContent=new Date(entry.created_at*1000).toLocaleTimeString();const message=document.createElement("span");message.textContent=entry.message;line.append(time,message);logs.append(line)}}
+   if(d.logs&&d.logs.length){for(const entry of d.logs.slice().reverse()){
+    let details=[];try{details=JSON.parse(entry.details_json||"[]")}catch{}
+    const expandable=Array.isArray(details)&&details.length>0;
+    const line=expandable?document.createElement("details"):document.createElement("div");line.className=expandable?"device-log-details":"device-log";
+    const summary=expandable?document.createElement("summary"):line;if(expandable)summary.className="device-log";
+    const time=document.createElement("time");time.dateTime=new Date(entry.created_at*1000).toISOString();time.textContent=new Date(entry.created_at*1000).toLocaleTimeString();
+    const message=document.createElement("span");message.textContent=entry.message;summary.append(time,message);
+    if(expandable){const extra=document.createElement("div");extra.className="device-log-extra";
+     for(const detail of details){const row=document.createElement("div");
+      if(detail.source&&typeof detail.enabled==="boolean"){row.textContent=(detail.enabled?"Enabled source: ":"Disabled source: ")+detail.source}
+      else{const heading=document.createElement("span");heading.textContent=[detail.name||"Image",detail.source,detail.id?"#"+detail.id:""].filter(Boolean).join(" · ");row.append(heading);
+       const href=detail.url||detail.imageUrl;if(typeof href==="string"&&/^https?:\\/\\//i.test(href)){const link=document.createElement("a");link.href=href;link.target="_blank";link.rel="noopener noreferrer";link.textContent=href;row.append(link)}}
+      extra.append(row)}
+     line.append(summary,extra)}
+    logs.append(line);
+   }}
    else{const emptyLog=document.createElement("div");emptyLog.className="device-log-empty";emptyLog.textContent="No sync activity yet.";logs.append(emptyLog)}
    const wrap=document.createElement("div");wrap.style.minWidth="0";wrap.style.flex="1";wrap.append(el,logs);$("devices").append(wrap);
   }
