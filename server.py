@@ -259,7 +259,7 @@ def record_sync_events(db: sqlite3.Connection, device_id: str, changes: list[dic
             "other data": "other record" if count == 1 else "other records",
         }
         verb = "Synced" if direction == "upload" else "Received"
-        suffix = "to server" if direction == "upload" else "from another device"
+        suffix = "DEVICE → SERVER" if direction == "upload" else "SERVER → DEVICE"
         message = f"{verb} {count} {labels[category]} {suffix}"
         db.execute(
             "INSERT INTO device_events(device_id,created_at,message,details_json) VALUES(?,?,?,?)",
