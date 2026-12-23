@@ -150,27 +150,35 @@ class ServerIntegrationTests(unittest.TestCase):
 
     def test_sync_activity_includes_source_and_image_details(self):
         paired = self.pair_device("Detailed sync test")
-        settings = {"sources": {"Danbooru": True, "TBIB": False}}
         post = {"id": 12345, "source": "Danbooru", "title": "Test artwork",
                 "postUrl": "https://danbooru.donmai.us/posts/12345",
                 "imageUrl": "https://cdn.example.test/test.jpg"}
         status, result, _ = self.request(
             "POST", "/api/v1/sync",
             {"changes": [
-                {"namespace": "localstorage", "key": "miru-settings", "value": json.dumps(settings)},
+                {"namespace": "localstorage", "key": "miru-settings",
+                 "value": json.dumps({"sources": {"Danbooru": True, "TBIB": True}})},
                 {"namespace": "localstorage", "key": "miru-favourite-posts/Danbooru%3A12345", "value": json.dumps(post)},
             ]},
             paired["token"],
         )
         self.assertEqual(status, 200)
         self.assertEqual(result["accepted"], 2)
+        status, result, _ = self.request(
+            "POST", "/api/v1/sync",
+            {"changes": [{"namespace": "localstorage", "key": "miru-settings",
+                          "value": json.dumps({"sources": {"Danbooru": True, "TBIB": False}})}]},
+            paired["token"],
+        )
+        self.assertEqual(status, 200)
         status, dashboard, _ = self.request("GET", "/api/v1/admin/devices", token=self.admin_token)
         self.assertEqual(status, 200)
         device = next(item for item in dashboard["devices"] if item["id"] == paired["deviceId"])
-        source_log = next(item for item in device["logs"] if "source settings" in item["message"])
-        source_details = json.loads(source_log["details_json"])
+        source_details = [detail for item in device["logs"] if "source settings" in item["message"]
+                          for detail in json.loads(item["details_json"])]
         self.assertEqual({item["source"] for item in source_details}, {"Danbooru", "TBIB"})
         self.assertTrue(any(item["enabled"] for item in source_details))
+        self.assertTrue(any(not item["enabled"] for item in source_details))
         image_log = next(item for item in device["logs"] if "favourite metadata" in item["message"])
         image_details = json.loads(image_log["details_json"])
         self.assertEqual(image_details[0]["name"], "Test artwork")
