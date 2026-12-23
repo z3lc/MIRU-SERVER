@@ -148,6 +148,35 @@ class ServerIntegrationTests(unittest.TestCase):
         with server.database() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM changes WHERE device_id=?", (paired["deviceId"],)).fetchone()[0], 2)
 
+    def test_sync_activity_includes_source_and_image_details(self):
+        paired = self.pair_device("Detailed sync test")
+        settings = {"sources": {"Danbooru": True, "TBIB": False}}
+        post = {"id": 12345, "source": "Danbooru", "title": "Test artwork",
+                "postUrl": "https://danbooru.donmai.us/posts/12345",
+                "imageUrl": "https://cdn.example.test/test.jpg"}
+        status, result, _ = self.request(
+            "POST", "/api/v1/sync",
+            {"changes": [
+                {"namespace": "localstorage", "key": "miru-settings", "value": json.dumps(settings)},
+                {"namespace": "localstorage", "key": "miru-favourite-posts/Danbooru%3A12345", "value": json.dumps(post)},
+            ]},
+            paired["token"],
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(result["accepted"], 2)
+        status, dashboard, _ = self.request("GET", "/api/v1/admin/devices", token=self.admin_token)
+        self.assertEqual(status, 200)
+        device = next(item for item in dashboard["devices"] if item["id"] == paired["deviceId"])
+        source_log = next(item for item in device["logs"] if "source settings" in item["message"])
+        source_details = json.loads(source_log["details_json"])
+        self.assertEqual({item["source"] for item in source_details}, {"Danbooru", "TBIB"})
+        self.assertTrue(any(item["enabled"] for item in source_details))
+        image_log = next(item for item in device["logs"] if "favourite metadata" in item["message"])
+        image_details = json.loads(image_log["details_json"])
+        self.assertEqual(image_details[0]["name"], "Test artwork")
+        self.assertEqual(image_details[0]["id"], "12345")
+        self.assertEqual(image_details[0]["url"], "https://danbooru.donmai.us/posts/12345")
+
     def test_admin_revocation_blocks_device_but_keeps_sync_history(self):
         paired = self.pair_device("Admin revoke test")
         status, result, _ = self.request(
